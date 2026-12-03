@@ -55,8 +55,18 @@ class CDG_Core_Login
     return esc_attr(get_bloginfo("name"));
   }
 
-  public function generic_error_message(): string
+  public function generic_error_message($error = ""): string
   {
+    // A disabled account (CDG_Core_User_Access) gets its real reason: that
+    // check only runs after the password was accepted, so it reveals nothing
+    // to someone guessing.
+    if (
+      class_exists("CDG_Core_User_Access") &&
+      CDG_Core_User_Access::blocked_this_request()
+    ) {
+      return (string) $error;
+    }
+
     return "<strong>" .
       esc_html__("Error", "cdg-core") .
       ":</strong> " .

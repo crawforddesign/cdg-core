@@ -2,7 +2,7 @@
 
 WordPress optimizations, security hardening, and agency features for Crawford Design Group client sites.
 
-## Version 1.11.6
+## Version 1.13.0
 
 ### Requirements
 
@@ -37,6 +37,14 @@ WordPress optimizations, security hardening, and agency features for Crawford De
 - **Custom Roles** - opt-in Agency / Manager / Staff roles
 - **Sidebar Menu Management** - rename/hide sidebar items and submenus per role
 - Admin branding & default admin CSS
+- **Site Access** - staging protection (noindex everywhere but the Live Site URL), a shared site password, and maintenance mode with a 503 and an optional Divi-built page
+- **Redirects** (Tools > Redirects) - exact / wildcard / regex redirects (301, 302, 307, 410), hit counts, a 404 log, CSV import/export
+- **Admin Columns** - ACF field values and featured images as sortable list-screen columns, per post type
+- **Replace Media** - swap a Media Library file and keep its URL; sizes and WebP copies are rebuilt
+- **User access** - sortable Last Login column, and disable/enable accounts without deleting them
+- **Code snippet safe mode** - a PHP snippet that errors or fatals is switched off automatically, with an admin notice
+- **Public preview links** - share a draft, pending or scheduled post with someone who has no login
+- **Admin notices panel** - plugin and theme banners move into a Notices button in the admin bar
 
 ### File Structure
 
@@ -54,6 +62,13 @@ plugins/
     |   +-- class-font-support.php    <- Font upload support
     |   +-- class-gf-auto-page.php    <- GF auto page generation
     |   +-- class-gravity-forms.php   <- GF/Divi compatibility
+    |   +-- class-site-access.php     <- Staging noindex, site password, maintenance mode
+    |   +-- class-redirects.php       <- Tools > Redirects: redirects + 404 log
+    |   +-- class-admin-columns.php   <- ACF field columns on list screens
+    |   +-- class-media-replace.php   <- Replace a media file in place
+    |   +-- class-user-access.php     <- Last Login column, disable accounts
+    |   +-- class-public-preview.php  <- Public preview links for drafts
+    |   +-- class-admin-notices.php   <- Admin notices panel in the admin bar
     |   +-- class-lottie-support.php  <- Lottie upload support
     |   +-- class-performance.php     <- Performance optimizations
     |   +-- class-plugin-visibility.php <- Plugin visibility control
@@ -79,10 +94,12 @@ plugins/
 | **Features**       | CPT dashboard widgets                                                                 |
 | **Documentation**  | Documentation system settings, plus article and category management                   |
 | **WP Cleanup**     | Comments, Divi Projects, Post renaming, head cleanup, dashboard widgets               |
+| **Site Access**    | Live Site URL / staging noindex, site password, maintenance mode, public preview links |
 | **Security**       | XML-RPC, dangerous uploads, X-Powered-By, code editor                                 |
 | **Performance**    | Gutenberg, queries, images, revisions, heartbeat, transient cleanup, SVG/Font/Lottie uploads |
-| **Admin**          | Branding, theme color, custom CSS, login page                                         |
+| **Admin**          | Branding, theme color, custom CSS, login page, admin notices panel                    |
 | **Roles**          | Custom Manager / Staff roles; Agency auto-assigned by email                           |
+| **Admin Columns**  | ACF fields and featured image as list-screen columns, per post type                  |
 | **Sidebar**        | Rename/hide sidebar menu items and submenus per role, plus per-role Plugin Visibility  |
 | **Code Snippets**  | Admin-managed CSS, JS, HTML, and PHP snippets                                          |
 | **Guide**          | In-admin reference for the plugin's features                                           |
@@ -275,6 +292,22 @@ Installed sites will see the update within ~12 hours (WordPress's normal update-
 Auto-updates are not enabled by default. If you want a given site to apply releases unattended, an admin can turn on "Enable auto-updates" for CDG Core from that site's Plugins page — this uses WordPress's own fatal-error-protected update path.
 
 ### Changelog
+
+#### 1.13.0
+
+- **New: public preview links** (Site Access tab, on by default). Drafts, pending and scheduled posts of any public post type get a *Public Preview* box in the editor (classic and block editor) with Create link / Copy / Turn off. Links look like `/?cdg_preview=ID.key`, load the post as the main query so Divi Theme Builder templates apply, send noindex and no-cache headers, and get past the site password and maintenance mode for that page only. Links expire after a set number of days (default 14, or never), end when the post is published (the old link then 301s to the live post), and get a new key each time they're created.
+- **New: admin notices panel** (Admin tab, off by default). Notices printed through the `admin_notices` hooks are captured and moved into a *Notices* button in the admin bar, with a count. Page feedback such as "Post updated", CDG Core's own notices, and WordPress's recovery-mode, paused-plugin and deactivated-plugin warnings stay in place. Developers can keep others in place with the `cdg_core_keep_admin_notice` filter.
+- Redirects: the compiled rules option is now autoloaded when there are 300 rules or fewer (it was always loaded separately), so a front-end page load no longer costs an extra database query on sites without a persistent object cache.
+- Removed the last per-page database query CDG Core made on the front end (a lookup for the "flush rewrite rules" flag, which usually didn't exist). Core now adds no queries to a normal page load; a 404 adds one, to the 404 log.
+
+#### 1.12.0
+
+- **New: Site Access tab.** Set the *Live Site URL*; on any other domain the site counts as staging and gets `X-Robots-Tag: noindex`, a noindex meta tag, a `Disallow: /` robots.txt and no sitemaps. The *Discourage search engines* option is never touched, so nothing noindexed travels to live with a push. The admin bar shows Staging / Maintenance / Password / "Search engines blocked" status, and a confirmed live site with *Discourage search engines* ticked gets an admin notice. A shared **site password** (staging only, or everywhere) uses a `wp-postpass_*` cookie so SpinupWP's page cache bypasses unlocked visitors, and closes the REST API to visitors who haven't entered it. **Maintenance mode** serves a 503 + `Retry-After` with either a built-in page or any page (drafts work), loaded as the main query so Divi Theme Builder templates apply. Saving the tab purges the SpinupWP page cache via `spinupwp_purge_site()` when available.
+- **New: Tools › Redirects.** Exact, wildcard and regex redirects with 301/302/307/410, hit counts, loop and duplicate checks, query-string passthrough, CSV import/export, and a 404 log (one row per URL, capped at 2,000, daily prune). Rules are compiled into one option so a page load costs one option read. New tables: `{prefix}cdg_redirects`, `{prefix}cdg_404_log`.
+- **New: Admin Columns tab.** Tick ACF fields and/or the featured image per post type; simple field types are sortable (posts without a value are kept).
+- **New: Replace file** on the Edit Media screen (linked from the list view and the grid view's details panel). Same attachment ID and URL; the upload goes through `wp_handle_upload()` so every upload check still applies; old sizes and WebP siblings are deleted and rebuilt.
+- **New: Users › Last Login column** (sortable) and **Disable account** (row action, bulk action, profile checkbox): blocks login after the password check, ends all sessions, blocks password resets and application passwords.
+- **New: code snippet safe mode.** A PHP snippet that throws, or that causes an uncatchable fatal (e.g. a redeclared function), is switched off automatically, marked on the Code Snippets tab, and reported in an admin notice. `define('CDG_CORE_SNIPPETS_SAFE_MODE', true);` in `wp-config.php` skips all PHP snippets.
 
 #### 1.11.6
 

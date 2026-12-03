@@ -4,7 +4,7 @@
  * Plugin URI: https://crawforddesigngroup.com
  * Update URI: https://github.com/crawforddesign/cdg-core
  * Description: WordPress optimizations, security hardening, and agency features for Crawford Design Group client sites.
- * Version: 1.11.6
+ * Version: 1.13.0
  * Requires at least: 6.0
  * Requires PHP: 8.0
  * Author: Crawford Design Group
@@ -37,7 +37,7 @@ if (!class_exists("CDG_Core")) {
   /**
    * Plugin Constants
    */
-  define("CDG_CORE_VERSION", "1.11.6");
+  define("CDG_CORE_VERSION", "1.13.0");
   define("CDG_CORE_DIR", plugin_dir_path(__FILE__));
   define("CDG_CORE_URL", plugin_dir_url(__FILE__));
   define("CDG_CORE_BASENAME", plugin_basename(__FILE__));
@@ -227,6 +227,9 @@ input[type=text], input[type=email], input[type=url], input[type=password], inpu
       // Code Snippets
       "code_snippets" => [],
 
+      // Admin Columns — [post_type => ['thumb' => bool, 'fields' => [acf_field_key, ...]]]
+      "admin_columns" => [],
+
       // Roles
       "enable_custom_roles" => false, // creates Manager / Staff roles; also required for agency_email below
       "hide_native_roles" => false, // hides Editor/Author/Contributor/Subscriber from the role picker (requires enable_custom_roles); Administrator always stays selectable
@@ -247,6 +250,19 @@ input[type=text], input[type=email], input[type=url], input[type=password], inpu
       // Plugin visibility (Sidebar tab)
       "hidden_plugins" => [], // plugin_file => [rule_id, ...] — hidden from any matching rule; the agency account always sees every plugin
 
+      // Site Access — staging protection, password protection, maintenance
+      "live_site_url" => "", // scheme + host only; any other domain counts as staging
+      "staging_noindex" => true,
+      "site_password_enabled" => false,
+      "site_password" => "",
+      "site_password_scope" => "staging", // staging | always
+      "maintenance_enabled" => false,
+      "maintenance_page_id" => 0, // 0 = built-in page
+      "maintenance_heading" => "We'll be back soon",
+      "maintenance_message" => "We're making some improvements. Please check back shortly.",
+      "public_preview_enabled" => true, // "Public Preview" box in the editor for drafts
+      "public_preview_days" => 14, // 0 = until published / turned off
+
       // Login Page
       "login_logo_id" => 0,
       "enable_custom_login" => true,
@@ -259,6 +275,7 @@ input[type=text], input[type=email], input[type=url], input[type=password], inpu
       "admin_footer_text" =>
         'Website by <a href="https://crawforddesigngroup.com" target="_blank">Crawford Design Group</a>',
       "custom_admin_css" => "",
+      "hide_admin_notices" => false, // move plugin/theme notices into an admin bar panel
 
       // Theme Color
       "theme_color_mode" => "auto",
@@ -337,7 +354,9 @@ input[type=text], input[type=email], input[type=url], input[type=password], inpu
         // Schedule activation tasks for 'init' hook when WordPress is fully loaded
         add_action("init", [$this, "run_activation"], 0);
         update_option("cdg_core_version", CDG_CORE_VERSION);
-        delete_option("cdg_core_flush_rewrite_rules");
+        // Keep the flag as an autoloaded "0" rather than deleting it: a
+        // missing option costs a database query on every page load.
+        update_option("cdg_core_flush_rewrite_rules", 0, true);
       }
     }
 
@@ -541,6 +560,10 @@ input[type=text], input[type=email], input[type=url], input[type=password], inpu
       // hook (login timestamp recording) fires on the login page as well.
       new CDG_Core_Security_Audit($this);
 
+      // User Access — Last Login column and disable/enable accounts. Built
+      // outside is_admin() because the login block runs on wp-login.php.
+      new CDG_Core_User_Access($this);
+
       // Autoload Audit — Tools page to inspect/toggle autoloaded wp_options.
       new CDG_Core_Autoload_Audit($this);
 
@@ -562,6 +585,24 @@ input[type=text], input[type=email], input[type=url], input[type=password], inpu
 
       // Login Page
       new CDG_Core_Login($this);
+
+      // Site Access — staging noindex, site password, maintenance mode.
+      new CDG_Core_Site_Access($this);
+
+      // Public Preview Links — share a draft with someone who has no login.
+      new CDG_Core_Public_Preview($this);
+
+      // Redirects — Tools → Redirects (redirect manager + 404 log). Runs on
+      // the front end too, for the redirects and the log.
+      new CDG_Core_Redirects($this);
+
+      // Admin Columns (ACF field columns on list screens) and Media Replace
+      // (swap a Media Library file, same URL). Both admin-only internally.
+      new CDG_Core_Admin_Columns($this);
+      new CDG_Core_Media_Replace($this);
+
+      // Admin Notices — moves plugin/theme banners into an admin bar panel.
+      new CDG_Core_Admin_Notices($this);
 
       // Code Snippets — always instantiated; class checks active flag per snippet.
       new CDG_Core_Code_Snippets($this);
@@ -871,6 +912,7 @@ input[type=text], input[type=email], input[type=url], input[type=password], inpu
     flush_rewrite_rules();
 
     wp_clear_scheduled_hook(CDG_Core_WebP_Backup::CRON_HOOK);
+    wp_clear_scheduled_hook(CDG_Core_Redirects::PRUNE_HOOK);
 
     $timestamp = wp_next_scheduled("cdg_core_cleanup_expired_transients");
     if ($timestamp) {
