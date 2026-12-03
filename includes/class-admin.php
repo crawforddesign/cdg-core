@@ -80,6 +80,7 @@ class CDG_Core_Admin
     "settings_page_cdg-core-settings",
     "tools_page_cdg-view-doc",
     "admin_page_cdg-doc-category",
+    "tools_page_cdg-redirects",
   ];
 
   public function enqueue_assets(string $hook): void
@@ -138,6 +139,18 @@ class CDG_Core_Admin
 
     $settings = $this->sanitize_settings($_POST);
     $this->plugin->update_settings($settings);
+
+    // Saving the snippets tab is the admin acting on any safe-mode event, so
+    // the notice has done its job.
+    if ($tab === "snippets") {
+      delete_option(CDG_Core_Code_Snippets::NOTICE_OPTION);
+    }
+
+    // Pages cached before a password or maintenance change would otherwise
+    // keep being served around it.
+    if ($tab === "site_access") {
+      CDG_Core_Site_Access::purge_page_cache();
+    }
 
     $tabs_needing_flush = ["features", "cleanup"];
     if (in_array($tab, $tabs_needing_flush, true)) {
@@ -316,6 +329,44 @@ class CDG_Core_Admin
         $s["webp_backup_retention_days"] = max(7, min(90, absint($input["webp_backup_retention_days"] ?? 30)));
         break;
 
+      case "site_access":
+        // Live Site URL: keep scheme + host only.
+        $live = esc_url_raw(trim(wp_unslash((string) ($input["live_site_url"] ?? ""))));
+        $live_host = $live !== "" ? (string) wp_parse_url($live, PHP_URL_HOST) : "";
+        $live_scheme = $live !== "" ? (string) wp_parse_url($live, PHP_URL_SCHEME) : "";
+        $s["live_site_url"] = $live_host !== ""
+          ? ($live_scheme === "http" ? "http" : "https") . "://" . strtolower($live_host)
+          : "";
+        $s["staging_noindex"] = !empty($input["staging_noindex"]);
+
+        $s["site_password"] = sanitize_text_field(
+          wp_unslash((string) ($input["site_password"] ?? ""))
+        );
+        // No password means nothing to check against — keep it off.
+        $s["site_password_enabled"] =
+          !empty($input["site_password_enabled"]) && $s["site_password"] !== "";
+        $s["site_password_scope"] =
+          ($input["site_password_scope"] ?? "staging") === "always" ? "always" : "staging";
+
+        $s["maintenance_enabled"] = !empty($input["maintenance_enabled"]);
+        $page_id = absint($input["maintenance_page_id"] ?? 0);
+        $s["maintenance_page_id"] =
+          $page_id && get_post_type($page_id) === "page" ? $page_id : 0;
+        $heading = sanitize_text_field(
+          wp_unslash((string) ($input["maintenance_heading"] ?? ""))
+        );
+        $s["maintenance_heading"] = $heading !== ""
+          ? $heading
+          : $this->plugin->get_defaults()["maintenance_heading"];
+        $s["maintenance_message"] = wp_kses_post(
+          wp_unslash((string) ($input["maintenance_message"] ?? ""))
+        );
+
+        $s["public_preview_enabled"] = !empty($input["public_preview_enabled"]);
+        $days = absint($input["public_preview_days"] ?? 14);
+        $s["public_preview_days"] = in_array($days, [0, 1, 3, 7, 14, 30, 90], true) ? $days : 14;
+        break;
+
       case "roles":
         $s["enable_custom_roles"] = !empty($input["enable_custom_roles"]);
         $s["hide_native_roles"]   = !empty($input["hide_native_roles"]);
@@ -455,6 +506,28 @@ class CDG_Core_Admin
 
         break;
 
+      case "columns":
+        $columns = [];
+        foreach ((array) ($input["admin_columns"] ?? []) as $pt => $cfg) {
+          $pt = sanitize_key((string) $pt);
+          if (!post_type_exists($pt) || !is_array($cfg)) {
+            continue;
+          }
+          $fields = array_values(array_filter(
+            array_map(
+              fn($k) => sanitize_text_field((string) $k),
+              (array) ($cfg["fields"] ?? [])
+            ),
+            fn($k) => (bool) preg_match('/^field_[A-Za-z0-9_]+$/', $k)
+          ));
+          $thumb = !empty($cfg["thumb"]);
+          if ($thumb || $fields) {
+            $columns[$pt] = ["thumb" => $thumb, "fields" => $fields];
+          }
+        }
+        $s["admin_columns"] = $columns;
+        break;
+
       case "snippets":
         $snippets = [];
         foreach ((array) ($input["code_snippets"] ?? []) as $item) {
@@ -502,6 +575,7 @@ class CDG_Core_Admin
         $s["admin_footer_text"] = wp_kses_post(
           wp_unslash((string) ($input["admin_footer_text"] ?? ""))
         );
+        $s["hide_admin_notices"] = !empty($input["hide_admin_notices"]);
         $s["custom_admin_css"] = wp_strip_all_tags(
           wp_unslash((string) ($input["custom_admin_css"] ?? ""))
         );
@@ -549,10 +623,12 @@ class CDG_Core_Admin
       "documentation" => "Documentation",
       "cleanup" => "WP Cleanup",
       "security" => "Security",
+      "site_access" => "Site Access",
       "performance" => "Performance",
       "admin" => "Admin",
       "roles" => "Roles",
       "sidebar" => "Sidebar",
+      "columns" => "Admin Columns",
       "snippets" => "Code Snippets",
       "guide" => "Guide",
     ];
@@ -649,6 +725,9 @@ class CDG_Core_Admin
       case "security":
         $this->tab_security($s);
         break;
+      case "site_access":
+        $this->tab_site_access($s);
+        break;
       case "performance":
         $this->tab_performance($s);
         break;
@@ -660,6 +739,9 @@ class CDG_Core_Admin
         break;
       case "sidebar":
         $this->tab_sidebar($s);
+        break;
+      case "columns":
+        $this->tab_columns($s);
         break;
       case "snippets":
         $this->tab_snippets($s);
@@ -911,6 +993,8 @@ class CDG_Core_Admin
         '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6M9 6V4h6v2"/></svg>',
       "security" =>
         '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+      "site_access" =>
+        '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0110 0v4"/></svg>',
       "performance" =>
         '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>',
       "admin" =>
@@ -919,6 +1003,8 @@ class CDG_Core_Admin
         '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87"/><path d="M16 3.13a4 4 0 010 7.75"/></svg>',
       "sidebar" =>
         '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>',
+      "columns" =>
+        '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18M15 3v18"/></svg>',
       "snippets" =>
         '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
       "guide" =>
@@ -1531,6 +1617,205 @@ class CDG_Core_Admin
   }
 
   /* ═══════════════════════════════════════════════════════════
+   * TAB: SITE ACCESS
+   * ═══════════════════════════════════════════════════════════ */
+
+  private function tab_site_access(array $s): void
+  {
+    $env = CDG_Core_Site_Access::detect_environment($this->plugin);
+    $home_host = (string) wp_parse_url(home_url(), PHP_URL_HOST);
+    $info_icon = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>';
+
+    if (
+      !function_exists("spinupwp_purge_site") &&
+      ($s["site_password_enabled"] || $s["maintenance_enabled"])
+    ) {
+      echo '<div class="cdg-notice cdg-notice-warn">' . $info_icon . // phpcs:ignore WordPress.Security.EscapeOutput
+        "<div>" .
+        esc_html__("The SpinupWP plugin isn't active, so Core can't clear the page cache when you save. If this site has page caching, purge it after turning password protection or maintenance mode on, or visitors may still be served cached pages.", "cdg-core") .
+        "</div></div>";
+    }
+
+    // ── Environment ────────────────────────────────────────────
+    $env_badges = [
+      "live" => '<span class="cdg-status-pill cdg-status-on"><i></i>Live</span>',
+      "staging" => '<span class="cdg-status-pill cdg-status-always"><i></i>Staging</span>',
+      "unknown" => '<span class="cdg-status-pill cdg-status-off"><i></i>Not set</span>',
+    ];
+
+    $this->card(
+      "Staging Protection",
+      "Tell Core which domain is the live site. On any other domain (a SpinupWP staging site, or a new site copied from the template) Core treats the site as staging and keeps it out of search engines.",
+      function () use ($s, $env, $home_host, $env_badges) {
+        $this->row(
+          "Live Site URL",
+          sprintf(
+            /* translators: %s: current site host */
+            __("The domain this site is live on, e.g. <code>https://example.com</code>. This site is currently on <code>%s</code>. Leave empty on the template site so copies made from it don't inherit a URL.", "cdg-core"),
+            esc_html($home_host)
+          ),
+          '<input type="url" name="live_site_url" class="cdg-input" placeholder="https://example.com" value="' .
+            esc_attr((string) $s["live_site_url"]) .
+            '">'
+        );
+
+        if ($env === "staging") {
+          $why = (string) $s["live_site_url"] !== ""
+            ? sprintf(
+              /* translators: 1: current host, 2: live URL */
+              __("This site (<code>%1\$s</code>) doesn't match the Live Site URL (<code>%2\$s</code>), so it's treated as staging. If this <em>is</em> the live site, update the Live Site URL.", "cdg-core"),
+              esc_html($home_host),
+              esc_html((string) $s["live_site_url"])
+            )
+            : sprintf(
+              /* translators: %s: environment type */
+              __("No Live Site URL is set, but <code>WP_ENVIRONMENT_TYPE</code> is <code>%s</code>, so the site is treated as staging.", "cdg-core"),
+              esc_html(wp_get_environment_type())
+            );
+        } elseif ($env === "live") {
+          $why = __("This site is on the live domain. Staging protection is not applied here.", "cdg-core");
+        } else {
+          $why = __("Set a Live Site URL to turn staging protection on.", "cdg-core");
+        }
+
+        $this->row("Detected Environment", $why, $env_badges[$env] ?? "");
+
+        $this->row(
+          "Block Search Engines on Staging",
+          "Sends <code>noindex</code> headers and meta tags, serves a <code>Disallow: /</code> robots.txt and turns off sitemaps, but only on staging. The <em>Discourage search engines</em> setting under Settings &rsaquo; Reading is never changed, so it can't be pushed to live by accident. On the live site the admin bar warns you if that setting is still ticked.",
+          $this->sw("staging_noindex", (bool) $s["staging_noindex"])
+        );
+      }
+    );
+
+    // ── Password protection ────────────────────────────────────
+    $this->card(
+      "Password Protection",
+      "Ask visitors for one shared password before they can see the front end. Anyone logged in gets through without it. Visitors who enter it stay unlocked for 30 days; changing the password locks everyone out again.",
+      function () use ($s, $env) {
+        $this->row(
+          "Enable Password Protection",
+          $env !== "staging" && $s["site_password_scope"] !== "always" && $s["site_password_enabled"]
+            ? "<strong>Not active right now:</strong> it's set to staging only and this site isn't detected as staging."
+            : "",
+          $this->sw("site_password_enabled", (bool) $s["site_password_enabled"])
+        );
+
+        echo '<div id="cdg-site-password-sub" class="' . ($s["site_password_enabled"] ? "" : "cdg-disabled") . '">';
+
+        $this->row(
+          "Password",
+          "Shown here so you can share it with the client. It's a simple shared password, not a login, so don't reuse a real one.",
+          '<input type="text" name="site_password" class="cdg-input" autocomplete="off" spellcheck="false" value="' .
+            esc_attr((string) $s["site_password"]) .
+            '">',
+          true
+        );
+
+        $this->row(
+          "Where",
+          "",
+          $this->radio_group(
+            "site_password_scope",
+            [
+              "staging" => ["Staging only", "Only when the site is detected as staging (see above)"],
+              "always" => ["Everywhere", "Including the live domain, e.g. before launch"],
+            ],
+            (string) $s["site_password_scope"]
+          ),
+          true
+        );
+
+        echo "</div>";
+      }
+    );
+
+    // ── Maintenance mode ───────────────────────────────────────
+    $this->card(
+      "Maintenance Mode",
+      "Show visitors a maintenance page while you work. Anyone logged in who can edit content sees the normal site. Visitors get a <code>503 Service Unavailable</code> status, which tells search engines the outage is temporary.",
+      function () use ($s) {
+        $this->row(
+          "Enable Maintenance Mode",
+          "",
+          $this->sw("maintenance_enabled", (bool) $s["maintenance_enabled"])
+        );
+
+        echo '<div id="cdg-maintenance-sub">';
+
+        $pages = get_pages([
+          "post_status" => "publish,private,draft",
+          "sort_column" => "post_title",
+        ]);
+        $options = '<option value="0">' . esc_html__("Built-in maintenance page", "cdg-core") . "</option>";
+        foreach ((array) $pages as $page) {
+          $status = $page->post_status === "publish" ? "" : " (" . $page->post_status . ")";
+          $options .= '<option value="' . esc_attr((string) $page->ID) . '"' .
+            selected((int) $s["maintenance_page_id"], (int) $page->ID, false) . ">" .
+            esc_html(($page->post_title !== "" ? $page->post_title : "#" . $page->ID) . $status) .
+            "</option>";
+        }
+
+        $edit_link = "";
+        if ((int) $s["maintenance_page_id"] > 0 && get_post((int) $s["maintenance_page_id"])) {
+          $edit_link = ' <a class="cdg-guide-link" href="' . esc_url((string) get_edit_post_link((int) $s["maintenance_page_id"])) . '">' . esc_html__("Edit page", "cdg-core") . "</a>";
+        }
+
+        $this->row(
+          "Maintenance Page",
+          "Build the page in Divi like any other page. Draft and private pages work, so it stays out of your navigation. Divi Theme Builder templates apply to it as normal: to hide the site header and footer, add a Theme Builder template with no header or footer and assign it to this page under <em>Use On &rsaquo; Pages &rsaquo; Specific Pages</em>." . $edit_link,
+          '<select name="maintenance_page_id" class="cdg-select" id="cdg-maintenance-page">' . $options . "</select>",
+          true
+        );
+
+        echo '<div id="cdg-maintenance-builtin" class="' . ((int) $s["maintenance_page_id"] > 0 ? "cdg-disabled" : "") . '">';
+        $this->row(
+          "Heading",
+          "Used by the built-in page.",
+          '<input type="text" name="maintenance_heading" class="cdg-input" value="' . esc_attr((string) $s["maintenance_heading"]) . '">',
+          true
+        );
+        $this->row(
+          "Message",
+          "Used by the built-in page. Basic HTML such as links is allowed.",
+          '<textarea name="maintenance_message" rows="3" class="cdg-input">' . esc_textarea((string) $s["maintenance_message"]) . "</textarea>",
+          true
+        );
+        echo "</div>";
+
+        echo "</div>";
+      }
+    );
+
+    // ── Public preview links ───────────────────────────────────
+    $this->card(
+      "Public Preview Links",
+      "Share a draft with someone who doesn't have a login. Drafts, pending and scheduled posts and pages get a <strong>Public Preview</strong> box in the editor with a <em>Create link</em> button. Publishing the post ends the link, and the old link then goes to the live page.",
+      function () use ($s) {
+        $this->row(
+          "Enable Public Preview Links",
+          "A preview link also gets past the site password and maintenance mode, but only for that one page. Preview pages are never indexed or cached.",
+          $this->sw("public_preview_enabled", (bool) $s["public_preview_enabled"])
+        );
+
+        $options = "";
+        foreach ([1 => "1 day", 3 => "3 days", 7 => "7 days", 14 => "14 days", 30 => "30 days", 90 => "90 days", 0 => "Never (until published or turned off)"] as $days => $label) {
+          $options .= '<option value="' . esc_attr((string) $days) . '"' . selected((int) $s["public_preview_days"], $days, false) . ">" . esc_html($label) . "</option>";
+        }
+
+        echo '<div id="cdg-preview-sub" class="' . ($s["public_preview_enabled"] ? "" : "cdg-disabled") . '">';
+        $this->row(
+          "Links Expire After",
+          "Counted from when each link was created. Changing this also applies to links that already exist.",
+          '<select name="public_preview_days" class="cdg-select">' . $options . "</select>",
+          true
+        );
+        echo "</div>";
+      }
+    );
+  }
+
+  /* ═══════════════════════════════════════════════════════════
    * TAB: PERFORMANCE
    * ═══════════════════════════════════════════════════════════ */
 
@@ -1996,6 +2281,18 @@ class CDG_Core_Admin
           false,
           "cdg-custom-color-row",
           $s["theme_color_mode"] !== "custom" ? "cdg-disabled" : ""
+        );
+      }
+    );
+
+    $this->card(
+      "Admin Notices",
+      "Plugins and themes fill the top of admin screens with banners: reviews, upsells, update reminders. This moves them into a <strong>Notices</strong> button in the admin bar, with a count, so they're one click away instead of in the way.",
+      function () use ($s) {
+        $this->row(
+          "Move Notices to the Admin Bar",
+          "Notices that confirm something you just did (&#8220;Post updated&#8221;, &#8220;Settings saved&#8221;), CDG Core&#8217;s own notices, and WordPress warnings about crashed or paused plugins stay where they are.",
+          $this->sw("hide_admin_notices", (bool) $s["hide_admin_notices"])
         );
       }
     );
@@ -2797,7 +3094,7 @@ class CDG_Core_Admin
       '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>' .
       "<div>" .
       esc_html__(
-        "PHP snippets are executed server-side via eval(). Errors are caught silently to prevent site lockout — test PHP carefully before activating.",
+        "PHP snippets are executed server-side via eval(). Safe mode: a PHP snippet that throws an error or crashes the page is switched off automatically and an admin notice says why. In an emergency, add define('CDG_CORE_SNIPPETS_SAFE_MODE', true); to wp-config.php to skip every PHP snippet.",
         "cdg-core"
       ) .
       "</div>" .
@@ -2863,6 +3160,16 @@ class CDG_Core_Admin
     $loc_style     = $show_location ? "" : ' style="display:none;"';
 
     echo '<div class="cdg-snippet-item">';
+
+    // Safe mode switched this snippet off after an error. Not re-saved by
+    // sanitize_settings(), so it clears the next time the tab is saved.
+    if (!empty($snippet["safe_mode_error"])) {
+      echo '<div class="cdg-notice cdg-notice-warn cdg-snippet-safe-mode">' .
+        '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>' .
+        "<div><strong>" . esc_html__("Switched off by safe mode.", "cdg-core") . "</strong> " .
+        esc_html((string) $snippet["safe_mode_error"]) .
+        "</div></div>";
+    }
 
     // Active + title + type
     echo '<div class="cdg-snippet-top-row">';
@@ -2957,6 +3264,69 @@ class CDG_Core_Admin
     echo "</div>";
 
     echo "</div>";
+  }
+
+  /* ═══════════════════════════════════════════════════════════
+   * TAB: ADMIN COLUMNS
+   * ═══════════════════════════════════════════════════════════ */
+
+  private function tab_columns(array $s): void
+  {
+    $config = is_array($s["admin_columns"] ?? null) ? $s["admin_columns"] : [];
+    $info = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg>';
+
+    if (!CDG_Core_Admin_Columns::acf_active()) {
+      echo '<div class="cdg-notice cdg-notice-warn">' . $info . // phpcs:ignore WordPress.Security.EscapeOutput
+        "<div>" . esc_html__("ACF isn't active, so only the Featured Image column is available.", "cdg-core") . "</div></div>";
+    }
+
+    $post_types = get_post_types(["show_ui" => true], "objects");
+    $skip = ["attachment", "wp_block", "wp_navigation", "wp_template", "wp_template_part", "acf-field-group", "acf-post-type", "acf-taxonomy", "acf-ui-options-page", CDG_Core_Documentation::POST_TYPE ?? "cdg_documentation"];
+    $shown = 0;
+
+    foreach ($post_types as $pt => $obj) {
+      if (in_array($pt, $skip, true) || strpos($pt, "et_") === 0 || strpos($pt, "gf_") === 0) {
+        continue;
+      }
+
+      $fields = CDG_Core_Admin_Columns::available_fields($pt);
+      $thumb_ok = post_type_supports($pt, "thumbnail");
+      if (!$fields && !$thumb_ok) {
+        continue;
+      }
+      $shown++;
+
+      $cfg = is_array($config[$pt] ?? null) ? $config[$pt] : ["thumb" => false, "fields" => []];
+      $selected = (array) ($cfg["fields"] ?? []);
+
+      $this->card(
+        $obj->labels->name,
+        sprintf(
+          /* translators: %s: post type slug */
+          __("Columns for the <code>%s</code> list screen. Checked fields appear after the title, in the same order as in ACF. Text, number, date, choice and yes/no fields can be sorted by clicking the column header.", "cdg-core"),
+          esc_html($pt)
+        ),
+        function () use ($pt, $fields, $thumb_ok, $cfg, $selected) {
+          echo '<div class="cdg-check-grid">';
+          if ($thumb_ok) {
+            echo $this->check_item("admin_columns[{$pt}][thumb]", !empty($cfg["thumb"]), __("Featured image", "cdg-core")); // phpcs:ignore WordPress.Security.EscapeOutput
+          }
+          foreach ($fields as $key => $field) {
+            $label = ($field["label"] !== "" ? $field["label"] : $field["name"]) . " (" . $field["type"] . ")";
+            echo $this->check_item("admin_columns[{$pt}][fields][]", in_array($key, $selected, true), $label, (string) $key); // phpcs:ignore WordPress.Security.EscapeOutput
+          }
+          echo "</div>";
+          if (!$fields) {
+            echo '<p class="cdg-setting-hint" style="margin:0;padding:4px 20px 16px">' . esc_html__("No ACF fields are assigned to this post type.", "cdg-core") . "</p>";
+          }
+        }
+      );
+    }
+
+    if ($shown === 0) {
+      echo '<div class="cdg-notice cdg-notice-info">' . $info . "<div>" . // phpcs:ignore WordPress.Security.EscapeOutput
+        esc_html__("No post types have ACF fields or featured images yet.", "cdg-core") . "</div></div>";
+    }
   }
 
   /* ═══════════════════════════════════════════════════════════
@@ -3107,6 +3477,66 @@ class CDG_Core_Admin
         );
         echo "</div>";
         echo '<div class="cdg-guide-note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg><span>Security headers (HSTS, X-Frame-Options, X-XSS-Protection, X-Content-Type-Options) are managed at the Nginx level by SpinupWP and are not duplicated here.</span></div>';
+      }
+    );
+
+    // ── Site Access ───────────────────────────────────────────
+    $this->card(
+      "Site Access",
+      "Staging protection, a site-wide password, maintenance mode, and public preview links.",
+      function () {
+        $this->section_label("Staging Protection");
+        echo '<div class="cdg-guide-body cdg-guide-group">';
+        $this->guide_item(
+          "Live Site URL",
+          "The domain the site is live on. On any other domain, Core treats the site as staging. With no Live Site URL set, a <code>WP_ENVIRONMENT_TYPE</code> of staging, development or local also counts as staging. Leave this empty on the SpinupWP template site, so copies made from it start with nothing set."
+        );
+        $this->guide_item(
+          "Block Search Engines on Staging",
+          "On staging, every response gets an <code>X-Robots-Tag: noindex, nofollow</code> header and a noindex meta tag, robots.txt disallows everything, and sitemaps are turned off. The Reading setting <em>Discourage search engines</em> is never changed, so it can't travel to the live site with a push from staging."
+        );
+        $this->guide_item(
+          "Admin bar status",
+          "Logged-in editors see a pill in the admin bar: <strong>Staging</strong>, <strong>Maintenance mode</strong>, <strong>Password protected</strong>, or a red <strong>Search engines blocked</strong> when <em>Discourage search engines</em> is still ticked. On a confirmed live site that last one also shows as an admin notice."
+        );
+        echo "</div>";
+
+        $this->section_label("Password Protection");
+        echo '<div class="cdg-guide-body cdg-guide-group">';
+        $this->guide_item(
+          "How it works",
+          "Visitors see a password page (status 401) until they enter the shared password; then a cookie keeps them in for 30 days. Logged-in users always get through. The REST API is closed to visitors who haven't entered it. Changing the password signs everyone out of the gate."
+        );
+        $this->guide_item(
+          "Staging only vs Everywhere",
+          "<strong>Staging only</strong> protects the site only while it's detected as staging, so the setting can safely stay on when the site is pushed live. <strong>Everywhere</strong> also protects the live domain, e.g. before launch."
+        );
+        echo "</div>";
+
+        $this->section_label("Maintenance Mode");
+        echo '<div class="cdg-guide-body cdg-guide-group">';
+        $this->guide_item(
+          "Who sees what",
+          "Visitors get the maintenance page with a <code>503</code> status and <code>Retry-After</code>, which tells search engines it's temporary. Anyone logged in who can edit content (Agency, Administrator, Manager, Staff, Editor) sees the normal site."
+        );
+        $this->guide_item(
+          "Using a Divi page",
+          "Build the page in Divi, as a draft or private page if you like, and pick it as the Maintenance Page. It replaces every URL for visitors, and Divi Theme Builder templates apply to it like any other page: to drop the header and footer, assign a Theme Builder template without them to that page under <em>Use On &rsaquo; Pages &rsaquo; Specific Pages</em>."
+        );
+        echo "</div>";
+
+        $this->section_label("Public Preview Links");
+        echo '<div class="cdg-guide-body cdg-guide-group">';
+        $this->guide_item(
+          "Sharing a draft",
+          "Open a draft, pending or scheduled post or page and click <strong>Create link</strong> in the <em>Public Preview</em> box. Anyone with the link sees the draft as last saved, without logging in. <strong>Turn off</strong> ends the link; creating it again makes a new one, so the old link never works again."
+        );
+        $this->guide_item(
+          "When links end",
+          "When the post is published (the old link then goes to the live page), when it's turned off, or after the expiry set on this tab. A valid link gets past the site password and maintenance mode for that one page. Preview pages are marked noindex and aren't cached."
+        );
+        echo "</div>";
+        echo '<div class="cdg-guide-note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg><span>Saving this tab clears the SpinupWP page cache (when the SpinupWP plugin is active), so pages cached earlier aren\'t served around the password or maintenance page.</span></div>';
       }
     );
 
@@ -3403,6 +3833,57 @@ class CDG_Core_Admin
         );
         echo "</div>";
         echo '<div class="cdg-guide-note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg><span>The Admin Sidebar list is populated on your first dashboard visit after activating a plugin.</span></div>';
+      }
+    );
+
+    // ── Tools, Users, Media & Columns ─────────────────────────
+    $this->card(
+      "Redirects, Users, Media & Columns",
+      "Features that live outside these settings tabs, plus the Admin Columns tab.",
+      function () {
+        $this->section_label("Redirects (Tools › Redirects)");
+        echo '<div class="cdg-guide-body cdg-guide-group">';
+        $this->guide_item(
+          "Redirects",
+          'Add old URL &rarr; new URL redirects under <a class="cdg-guide-link" href="' . esc_url(admin_url("tools.php?page=cdg-redirects")) . '">Tools &rsaquo; Redirects</a>. <strong>Exact</strong> ignores case and trailing slashes, <strong>Wildcard</strong> uses <code>*</code> (<code>/old-blog/*</code> &rarr; <code>/news/*</code>), <strong>Regex</strong> uses <code>$1</code> in the target. Types: 301, 302, 307, or 410 Gone. The visitor\'s query string is passed along. Each redirect counts its hits.'
+        );
+        $this->guide_item(
+          "404 Log",
+          "Lists URLs visitors asked for that don't exist, with hit counts and the last referrer. Click Redirect on a row to fix it. Keeps the 2,000 most recently seen URLs, and can be turned off."
+        );
+        $this->guide_item(
+          "Import / Export",
+          "Paste or upload a CSV of <code>old URL, new URL, status, match, note</code> (only the first two are required) to load a relaunch redirect map in one go. Export downloads the same format."
+        );
+        echo "</div>";
+
+        $this->section_label("Users");
+        echo '<div class="cdg-guide-body cdg-guide-group">';
+        $this->guide_item(
+          "Last Login column",
+          "Users &rsaquo; All Users shows when each person last logged in, and the column can be sorted. Logins are recorded from Core 1.6.5 on, so older accounts may show <em>No login recorded</em>."
+        );
+        $this->guide_item(
+          "Disable account",
+          "Hover a user and click <strong>Disable account</strong> (or use the bulk action, or the checkbox on their profile). They're logged out everywhere and can't log in, reset their password, or use application passwords. Their content stays. You can't disable your own account, and only the Agency account can disable the Agency account."
+        );
+        echo "</div>";
+
+        $this->section_label("Media");
+        echo '<div class="cdg-guide-body cdg-guide-group">';
+        $this->guide_item(
+          "Replace file",
+          "Open a file in the Media Library (or click <strong>Replace file</strong> on it) and use the <strong>Replace File</strong> box, then Update. The new file keeps the same URL, so every link and Divi module shows it. It must be the same type (a PDF for a PDF); an image already converted to WebP also accepts a JPG or PNG. Image sizes and WebP copies are rebuilt. Visitors who already loaded the old file may need to refresh."
+        );
+        echo "</div>";
+
+        $this->section_label("Admin Columns");
+        echo '<div class="cdg-guide-body cdg-guide-group">';
+        $this->guide_item(
+          "ACF fields as columns",
+          "On the Admin Columns tab, tick ACF fields (and/or the featured image) per post type to show them on that post type's list screen. Text, number, date, choice and yes/no columns sort when you click the header, which suits ACF number fields used to order Divi loops. Each user can still hide columns under Screen Options."
+        );
+        echo "</div>";
       }
     );
 

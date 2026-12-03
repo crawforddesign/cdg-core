@@ -35,6 +35,22 @@
     bindToggle("enable_custom_login",  "cdg-login-sub-settings");
     bindToggle("enable_custom_roles",  "cdg-roles-sub-settings");
 
+    // Site Access
+    bindToggle("site_password_enabled", "cdg-site-password-sub");
+    bindToggle("maintenance_enabled",   "cdg-maintenance-sub");
+    bindToggle("public_preview_enabled", "cdg-preview-sub");
+
+    // Maintenance page: heading/message only apply to the built-in page.
+    var maintPage    = document.getElementById("cdg-maintenance-page");
+    var maintBuiltin = document.getElementById("cdg-maintenance-builtin");
+    if (maintPage && maintBuiltin) {
+      function syncMaintPage() {
+        maintBuiltin.classList.toggle("cdg-disabled", maintPage.value !== "0");
+      }
+      maintPage.addEventListener("change", syncMaintPage);
+      syncMaintPage();
+    }
+
     // ── Post revisions: disable limit input unless "limited" is selected ──
     var revisionInputs = document.querySelectorAll('[name="post_revisions_mode"]');
     var limitInput     = document.querySelector('[name="post_revisions_limit"]');
