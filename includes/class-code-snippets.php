@@ -325,7 +325,7 @@ class CDG_Core_Code_Snippets
       return;
     }
 
-    $snippets_url = admin_url("options-general.php?page=cdg-core-settings&tab=snippets");
+    $snippets_url = CDG_Core_Admin::settings_url("snippets");
     $dismiss_url  = wp_nonce_url(
       admin_url("admin-post.php?action=" . self::DISMISS_ACTION),
       self::DISMISS_ACTION

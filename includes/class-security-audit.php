@@ -2,7 +2,7 @@
 /**
  * Security Audit
  *
- * Registers a Tools -> Security Audit page that runs a series of
+ * Registers a Core -> Security Audit page that runs a series of
  * server-side security checks. Results are cached in a transient for
  * one hour and can be force-refreshed via a Re-run Audit button.
  *
@@ -22,7 +22,7 @@ declare(strict_types=1);
 
 class CDG_Core_Security_Audit
 {
-    private const TRANSIENT_KEY  = 'cdg_security_audit_results';
+    public const TRANSIENT_KEY   = 'cdg_security_audit_results';
     private const NONCE_ACTION   = 'cdg_security_rerun';
     private const POST_ACTION    = 'cdg_security_rerun';
     private const LOGIN_META_KEY = 'cdg_last_login';
@@ -40,7 +40,7 @@ class CDG_Core_Security_Audit
     {
         $this->plugin = $plugin;
 
-        add_action('admin_menu', [$this, 'register_menu']);
+        add_action('admin_menu', [$this, 'register_menu'], 12); // Core submenu order: Redirects, Autoload, Security Audit
         add_action('wp_login',   [$this, 'record_last_login'], 10, 2);
         add_action('admin_post_' . self::POST_ACTION, [$this, 'handle_rerun']);
     }
@@ -50,11 +50,12 @@ class CDG_Core_Security_Audit
     // -------------------------------------------------------------------------
 
     /**
-     * Register the Tools -> Security Audit submenu page.
+     * Register the Core -> Security Audit submenu page.
      */
     public function register_menu(): void
     {
-        add_management_page(
+        add_submenu_page(
+            CDG_Core_Admin::MENU_SLUG,
             __('Security Audit', 'cdg-core'),
             __('Security Audit', 'cdg-core'),
             'manage_options',
@@ -87,7 +88,7 @@ class CDG_Core_Security_Audit
 
         delete_transient(self::TRANSIENT_KEY);
 
-        wp_safe_redirect(admin_url('tools.php?page=cdg-security-audit'));
+        wp_safe_redirect(admin_url('admin.php?page=cdg-security-audit'));
         exit();
     }
 
@@ -141,15 +142,8 @@ class CDG_Core_Security_Audit
         ?>
         <style>
         /* ---- Security Audit page styles (cdg-sa namespace) ---- */
-        .cdg-sa { font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif; font-size: 14px; color: #09090b; max-width: 1100px; padding-top: 16px; }
-        .cdg-sa * { box-sizing: border-box; }
-
-        /* Header */
-        .cdg-sa-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; padding-bottom: 16px; border-bottom: 1px solid #e4e4e7; }
-        .cdg-sa-title { display: flex; align-items: center; gap: 10px; }
-        .cdg-sa-title h1 { font-size: 20px; font-weight: 600; margin: 0; padding: 0; line-height: 1; color: #09090b; border: none; }
-        .cdg-sa-meta { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-        .cdg-sa-cache-time { font-size: 12.5px; color: #71717a; }
+        .cdg-sa { max-width: 1100px; }
+        .cdg-sa-cache-time { font-size: 13px; color: #52525b; }
 
         /* Re-run button */
         .cdg-sa-rerun-btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 6px; font-size: 13px; font-weight: 500; font-family: inherit; cursor: pointer; border: 1px solid #e4e4e7; background: #fff; color: #09090b; transition: background 0.1s; line-height: 1; }
@@ -157,14 +151,14 @@ class CDG_Core_Security_Audit
 
         /* Summary pills */
         .cdg-sa-summary { display: flex; gap: 10px; margin-bottom: 24px; flex-wrap: wrap; }
-        .cdg-sa-pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 100px; font-size: 12.5px; font-weight: 500; border: 1px solid; }
+        .cdg-sa-pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 100px; font-size: 13px; font-weight: 500; border: 1px solid; }
         .cdg-sa-pill-pass { background: #f0fdf4; border-color: #bbf7d0; color: #15803d; }
         .cdg-sa-pill-warn { background: #fffbeb; border-color: #fde68a; color: #92400e; }
         .cdg-sa-pill-fail { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
 
         /* Table */
         .cdg-sa table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #e4e4e7; border-radius: 10px; overflow: hidden; }
-        .cdg-sa th { padding: 10px 16px; text-align: left; font-size: 11.5px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: #71717a; background: #f4f4f5; border-bottom: 1px solid #e4e4e7; }
+        .cdg-sa th { padding: 10px 16px; text-align: left; font-size: 12px; font-weight: 600; color: #52525b; background: #fafafa; border-bottom: 1px solid #e4e4e7; }
         .cdg-sa td { padding: 14px 16px; border-bottom: 1px solid #f4f4f5; vertical-align: top; font-size: 13.5px; }
         .cdg-sa tr:last-child td { border-bottom: none; }
         .cdg-sa tr:hover td { background: #fafafa; }
@@ -175,7 +169,7 @@ class CDG_Core_Security_Audit
         .cdg-sa-detail { color: #3f3f46; line-height: 1.5; }
         .cdg-sa-fix { font-size: 12.5px; color: #3f3f46; line-height: 1.5; }
         .cdg-sa-detail code,
-        .cdg-sa-fix code { font-size: 11.5px; background: #f4f4f5; padding: 1px 5px; border-radius: 3px; font-family: "Courier New", Consolas, monospace; color: #09090b; border: 1px solid #e4e4e7; }
+        .cdg-sa-fix code { font-size: 11.5px; background: #f4f4f5; padding: 1px 5px; border-radius: 3px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #09090b; border: 1px solid #e4e4e7; }
 
         /* Status badges */
         .cdg-sa-badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 100px; font-size: 12px; font-weight: 600; white-space: nowrap; border: 1px solid; }
@@ -184,37 +178,41 @@ class CDG_Core_Security_Audit
         .cdg-sa-badge-fail { background: #fef2f2; color: #b91c1c; border-color: #fecaca; }
 
         /* Footnote */
-        .cdg-sa-footnote { margin-top: 16px; font-size: 12px; color: #71717a; font-style: italic; }
+        .cdg-sa-footnote { margin-top: 16px; font-size: 13px; color: #52525b; }
+        .cdg-sa svg.cdg-sa-ico { flex-shrink: 0; }
         </style>
 
-        <div class="wrap cdg-sa">
+        <?php
+        ob_start();
+        ?>
+        <span class="cdg-sa-cache-time"><?php echo esc_html($time_label); ?></span>
+        <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="margin:0;">
+            <?php wp_nonce_field(self::NONCE_ACTION); ?>
+            <input type="hidden" name="action" value="<?php echo esc_attr(self::POST_ACTION); ?>">
+            <button type="submit" class="cdg-sa-rerun-btn">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+                <?php esc_html_e('Re-run audit', 'cdg-core'); ?>
+            </button>
+        </form>
+        <?php
+        $header_actions = (string) ob_get_clean();
+        $ico = [
+            'pass' => '<svg class="cdg-sa-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>',
+            'warn' => '<svg class="cdg-sa-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></svg>',
+            'fail' => '<svg class="cdg-sa-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+        ];
+        ?>
+        <div class="wrap cdg-v2 cdg-sa">
 
-            <div class="cdg-sa-header">
-                <div class="cdg-sa-title">
-                    <svg height="20" width="20" viewBox="0 0 609.72 609.72" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false" style="flex-shrink:0;display:block;"><path fill="#f34f27" d="M305.06,379.87c-2.37,0-4.37-1.71-4.94-4.01-1.84-7.32-5.32-15.1-10.49-23.34-6.12-9.9-14.84-19.08-26.18-27.54-9.85-7.45-19.71-12.53-29.55-15.24-2.35-.64-4.05-2.71-4.05-5.13s1.65-4.42,3.94-5.07c9.66-2.76,18.95-7.24,27.91-13.44,10.3-7.16,18.89-15.76,25.79-25.79,6.12-8.93,10.3-17.77,12.59-26.5.59-2.29,2.61-3.97,4.96-3.97s4.43,1.72,5.02,4.04c1.31,5.24,3.37,10.6,6.15,16.08,3.52,6.77,8.01,13.28,13.48,19.53,5.6,6.12,11.85,11.66,18.76,16.61,9.01,6.39,18.18,10.89,27.51,13.48,2.29.63,3.94,2.67,3.94,5.04s-1.7,4.46-4.03,5.1c-5.91,1.62-11.98,4.23-18.23,7.83-7.55,4.43-14.6,9.7-21.11,15.82-6.51,5.99-11.85,12.31-16.02,18.95-5.17,8.26-8.67,16.1-10.49,23.52-.57,2.3-2.57,4.02-4.94,4.02Z"/><path fill="#f34f27" d="M134.8,65.81l56.7,56.7c3.11,3.11,7.91,3.73,11.75,1.56,30.68-17.31,65.44-26.52,101.62-26.52,55.37,0,107.44,21.56,146.59,60.72,39.16,39.16,60.72,91.22,60.72,146.59,0,36.18-9.22,70.94-26.52,101.62-2.16,3.84-1.55,8.63,1.56,11.75l56.7,56.7c4.35,4.35,11.61,3.64,15.02-1.48,78.75-118.41,65.93-279.73-38.49-384.15C416.01-15.14,254.69-27.96,136.28,50.79c-5.13,3.41-5.83,10.67-1.48,15.02Z"/><path fill="#f34f27" d="M418.22,487.21c-3.11-3.11-7.91-3.73-11.75-1.56-30.68,17.31-65.44,26.52-101.62,26.52-55.37,0-107.44-21.56-146.59-60.72-39.16-39.16-60.72-91.22-60.72-146.59,0-36.18,9.22-70.94,26.52-101.62,2.16-3.84,1.55-8.63-1.56-11.75l-56.7-56.7c-4.35-4.35-11.61-3.64-15.02,1.48C-27.96,254.69-15.14,416.01,89.28,520.43c104.42,104.42,265.74,117.24,384.15,38.49,5.13-3.41,5.83-10.67,1.48-15.02l-56.7-56.7Z"/></svg>
-                    <h1><?php esc_html_e('Security Audit', 'cdg-core'); ?></h1>
-                </div>
-
-                <div class="cdg-sa-meta">
-                    <span class="cdg-sa-cache-time"><?php echo esc_html($time_label); ?></span>
-                    <form method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="margin:0;">
-                        <?php wp_nonce_field(self::NONCE_ACTION); ?>
-                        <input type="hidden" name="action" value="<?php echo esc_attr(self::POST_ACTION); ?>">
-                        <button type="submit" class="cdg-sa-rerun-btn">
-                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
-                            <?php esc_html_e('Re-run Audit', 'cdg-core'); ?>
-                        </button>
-                    </form>
-                </div>
-            </div>
+            <?php CDG_Core_Admin::page_header(__('Security Audit', 'cdg-core'), $header_actions); ?>
 
             <div class="cdg-sa-summary">
-                <span class="cdg-sa-pill cdg-sa-pill-pass">&#10003; <?php echo esc_html($counts['pass']); ?> <?php esc_html_e('Passed', 'cdg-core'); ?></span>
+                <span class="cdg-sa-pill cdg-sa-pill-pass"><?php echo $ico['pass']; // phpcs:ignore WordPress.Security.EscapeOutput ?> <?php echo esc_html($counts['pass']); ?> <?php esc_html_e('Passed', 'cdg-core'); ?></span>
                 <?php if ($counts['warn'] > 0): ?>
-                <span class="cdg-sa-pill cdg-sa-pill-warn">&#9888; <?php echo esc_html($counts['warn']); ?> <?php esc_html_e('Warning', 'cdg-core'); ?></span>
+                <span class="cdg-sa-pill cdg-sa-pill-warn"><?php echo $ico['warn']; // phpcs:ignore WordPress.Security.EscapeOutput ?> <?php echo esc_html($counts['warn']); ?> <?php esc_html_e('Warning', 'cdg-core'); ?></span>
                 <?php endif; ?>
                 <?php if ($counts['fail'] > 0): ?>
-                <span class="cdg-sa-pill cdg-sa-pill-fail">&#10005; <?php echo esc_html($counts['fail']); ?> <?php esc_html_e('Failed', 'cdg-core'); ?></span>
+                <span class="cdg-sa-pill cdg-sa-pill-fail"><?php echo $ico['fail']; // phpcs:ignore WordPress.Security.EscapeOutput ?> <?php echo esc_html($counts['fail']); ?> <?php esc_html_e('Failed', 'cdg-core'); ?></span>
                 <?php endif; ?>
             </div>
 
@@ -234,13 +232,13 @@ class CDG_Core_Security_Audit
                         $status    = $check['status'] ?? 'warn';
                         $badge_cls = 'cdg-sa-badge cdg-sa-badge-' . esc_attr($status);
                         if ($status === 'pass') {
-                            $badge_icon = '&#10003;';
+                            $badge_icon = $ico['pass'];
                             $badge_text = __('Pass', 'cdg-core');
                         } elseif ($status === 'fail') {
-                            $badge_icon = '&#10005;';
+                            $badge_icon = $ico['fail'];
                             $badge_text = __('Fail', 'cdg-core');
                         } else {
-                            $badge_icon = '&#9888;';
+                            $badge_icon = $ico['warn'];
                             $badge_text = __('Warn', 'cdg-core');
                         }
                     ?>
@@ -328,29 +326,82 @@ class CDG_Core_Security_Audit
      */
     private function check_wp_debug(): array
     {
+        $label      = 'WP_DEBUG on Production';
         $debug_on   = defined('WP_DEBUG') && WP_DEBUG === true;
         $display_on = defined('WP_DEBUG_DISPLAY') && WP_DEBUG_DISPLAY === true;
+        $spinupwp   = $this->is_spinupwp();
+
+        $spinup_note = '<strong>Note:</strong> SpinupWP recommends leaving <code>WP_DEBUG</code> set to <code>true</code>. New SpinupWP sites enable <code>WP_DEBUG</code> and <code>WP_DEBUG_LOG</code> by default and write the log to <code>/sites/DOMAIN/logs/debug.log</code> (outside the webroot, rotated daily), which helps track down issues on live sites. Keep <code>WP_DEBUG_DISPLAY</code> set to <code>false</code>.';
 
         if (!$debug_on) {
             return [
-                'label'  => 'WP_DEBUG on Production',
+                'label'  => $label,
                 'status' => 'pass',
                 'detail' => '<code>WP_DEBUG</code> is disabled.',
-                'fix'    => null,
+                'fix'    => $spinupwp ? $spinup_note : null,
             ];
         }
 
-        $detail = '<code>WP_DEBUG</code> is <code>true</code>. PHP errors, warnings, and stack traces may be exposed to visitors.';
         if ($display_on) {
-            $detail .= ' <code>WP_DEBUG_DISPLAY</code> is also <code>true</code> — errors are being rendered on-screen.';
+            return [
+                'label'  => $label,
+                'status' => 'fail',
+                'detail' => '<code>WP_DEBUG</code> is <code>true</code> and <code>WP_DEBUG_DISPLAY</code> is <code>true</code> — PHP errors, warnings, and stack traces are being rendered on-screen to visitors.',
+                'fix'    => 'Set <code>define( \'WP_DEBUG_DISPLAY\', false );</code> in <code>wp-config.php</code> so errors are logged rather than shown. Set <code>WP_DEBUG_LOG</code> to a path outside the webroot.<br><br>' . $spinup_note,
+            ];
+        }
+
+        $log_outside = $this->debug_log_outside_webroot();
+
+        if ($log_outside || $spinupwp) {
+            return [
+                'label'  => $label,
+                'status' => 'pass',
+                'detail' => '<code>WP_DEBUG</code> is <code>true</code> with <code>WP_DEBUG_DISPLAY</code> off — errors are logged, not shown to visitors.',
+                'fix'    => $spinup_note,
+            ];
         }
 
         return [
-            'label'  => 'WP_DEBUG on Production',
-            'status' => 'fail',
-            'detail' => $detail,
-            'fix'    => 'Set <code>define( \'WP_DEBUG\', false );</code> in <code>wp-config.php</code>. If error logging is needed, keep <code>WP_DEBUG</code> true but set <code>WP_DEBUG_LOG</code> to a path outside the webroot and set <code>WP_DEBUG_DISPLAY</code> to <code>false</code>.',
+            'label'  => $label,
+            'status' => 'warn',
+            'detail' => '<code>WP_DEBUG</code> is <code>true</code> with <code>WP_DEBUG_DISPLAY</code> off, but the debug log appears to be inside the webroot.',
+            'fix'    => 'Set <code>WP_DEBUG_LOG</code> to a path outside the webroot, e.g. <code>define( \'WP_DEBUG_LOG\', \'/path/outside/webroot/debug.log\' );</code>, or block public access to <code>debug.log</code>.<br><br>' . $spinup_note,
         ];
+    }
+
+    /**
+     * Best-effort SpinupWP detection: its sites live under /sites/DOMAIN/ and
+     * its plugin defines a cache-path constant.
+     */
+    private function is_spinupwp(): bool
+    {
+        return defined('SPINUPWP_CACHE_PATH')
+            || class_exists('SpinupWp\\Plugin')
+            || str_starts_with(wp_normalize_path(ABSPATH), '/sites/');
+    }
+
+    /**
+     * True when WP_DEBUG_LOG (or PHP's error_log) points at a file that is
+     * not inside the WordPress webroot.
+     */
+    private function debug_log_outside_webroot(): bool
+    {
+        $path = '';
+        if (defined('WP_DEBUG_LOG') && is_string(WP_DEBUG_LOG) && WP_DEBUG_LOG !== '') {
+            $path = WP_DEBUG_LOG;
+        } else {
+            $path = (string) ini_get('error_log');
+        }
+
+        if ($path === '' || in_array(strtolower($path), ['1', 'true', 'syslog'], true)) {
+            return false;
+        }
+
+        $path    = wp_normalize_path($path);
+        $webroot = trailingslashit(wp_normalize_path(ABSPATH));
+
+        return !str_starts_with($path, $webroot);
     }
 
     /**

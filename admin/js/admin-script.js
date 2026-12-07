@@ -4,6 +4,47 @@
 (function () {
   "use strict";
 
+  /**
+   * Accessible confirm dialog (native <dialog>). Resolves true/false.
+   * opts: { title, body, confirmLabel, danger, typeToConfirm }
+   */
+  window.cdgConfirm = function (opts) {
+    return new Promise(function (resolve) {
+      var dlg = document.createElement("dialog");
+      dlg.className = "cdg-dialog cdg-v2";
+      var form = document.createElement("form");
+      form.method = "dialog";
+      var h = document.createElement("h2"); h.textContent = opts.title || "Are you sure?";
+      form.appendChild(h);
+      if (opts.body) { var p = document.createElement("p"); p.textContent = opts.body; form.appendChild(p); }
+      var typed = null;
+      if (opts.typeToConfirm) {
+        var id = "cdg-dlg-" + Date.now();
+        var l = document.createElement("label"); l.htmlFor = id;
+        l.textContent = "Type " + opts.typeToConfirm + " to confirm";
+        typed = document.createElement("input"); typed.id = id; typed.type = "text"; typed.className = "cdg-input"; typed.autocomplete = "off";
+        form.appendChild(l); form.appendChild(typed);
+      }
+      var row = document.createElement("div"); row.className = "cdg-dialog-actions";
+      var cancel = document.createElement("button"); cancel.type = "button"; cancel.className = "cdg-btn cdg-btn-secondary"; cancel.textContent = "Cancel";
+      var ok = document.createElement("button"); ok.type = "submit"; ok.className = "cdg-btn " + (opts.danger ? "cdg-btn-danger" : "cdg-btn-primary"); ok.textContent = opts.confirmLabel || "Confirm";
+      row.appendChild(cancel); row.appendChild(ok); form.appendChild(row);
+      dlg.appendChild(form);
+      document.body.appendChild(dlg);
+
+      var result = false;
+      if (typed) {
+        ok.disabled = true;
+        typed.addEventListener("input", function () { ok.disabled = typed.value.trim() !== opts.typeToConfirm; });
+      }
+      cancel.addEventListener("click", function () { dlg.close(); });
+      form.addEventListener("submit", function () { result = !ok.disabled; });
+      dlg.addEventListener("close", function () { dlg.remove(); resolve(result); });
+      dlg.showModal();
+      (typed || cancel).focus();
+    });
+  };
+
   document.addEventListener("DOMContentLoaded", function () {
 
     // ── Generic: toggle cdg-disabled on a target element based on a checkbox ──
@@ -171,10 +212,11 @@
         if (removeBtn) {
           removeBtn.addEventListener("click", function (e) {
             e.preventDefault();
-            if (window.confirm("Remove this snippet?")) {
+            window.cdgConfirm({ title: "Remove this snippet?", body: "It goes away when you save. Discard brings it back.", confirmLabel: "Remove", danger: true }).then(function (ok) {
+              if (!ok) return;
               row.remove();
               syncSnippetsEmpty();
-            }
+            });
           });
         }
       }
@@ -537,10 +579,11 @@
         var removeBtn = row.querySelector(".cdg-rule-remove");
         if (removeBtn) {
           removeBtn.addEventListener("click", function () {
-            if (window.confirm("Remove this rule?")) {
+            window.cdgConfirm({ title: "Remove this rule?", body: "It goes away when you save. Discard brings it back.", confirmLabel: "Remove", danger: true }).then(function (ok) {
+              if (!ok) return;
               row.remove();
               syncRulesEmpty();
-            }
+            });
           });
         }
         initUserPicker(row.querySelector(".cdg-user-picker"));
@@ -872,10 +915,11 @@
         var removeBtn = row.querySelector(".cdg-custom-link-remove");
         if (removeBtn) {
           removeBtn.addEventListener("click", function () {
-            if (window.confirm("Remove this link?")) {
+            window.cdgConfirm({ title: "Remove this link?", body: "It goes away when you save. Discard brings it back.", confirmLabel: "Remove", danger: true }).then(function (ok) {
+              if (!ok) return;
               row.remove();
               syncLinksEmpty();
-            }
+            });
           });
         }
 
@@ -927,15 +971,18 @@
       var $$ = function (sel) { return Array.prototype.slice.call(root.querySelectorAll(sel)); };
       var btn = function (act) { return $('[data-act="' + act + '"]'); };
 
-      function post(action) {
+      function post(action, extra) {
         var fd = new FormData();
         fd.append("action", "cdg_webp_" + action);
         fd.append("nonce", nonce);
+        if (extra) Object.keys(extra).forEach(function (k) { fd.append(k, extra[k]); });
         return fetch(ajaxUrl, { method: "POST", credentials: "same-origin", body: fd })
           .then(function (r) { return r.json(); })
           .then(function (j) {
             if (!j || !j.success) {
-              throw new Error((j && j.data && j.data.message) || "The request failed.");
+              var err = new Error((j && j.data && j.data.message) || "The request failed.");
+              err.data = (j && j.data) || null;
+              throw err;
             }
             return j.data;
           }, function () {
@@ -951,6 +998,88 @@
         if (onlyIfEmpty && el.textContent) return;
         el.textContent = text || "";
         el.className = "cdg-webp-msg" + (kind ? " is-" + kind : "");
+      }
+
+      // Expandable list of images under a step (skipped in step 1, or
+      // missing a WebP copy before step 3). Built with DOM APIs so titles
+      // and file names are never parsed as HTML.
+      function review(key, summaryText, items, describe, actions) {
+        var el = $('[data-review="' + key + '"]');
+        if (!el) return;
+        el.textContent = "";
+        if (!items || !items.length) { el.hidden = true; return; }
+        var det = document.createElement("details");
+        var sum = document.createElement("summary");
+        sum.textContent = summaryText;
+        det.appendChild(sum);
+        var ul = document.createElement("ul");
+        items.forEach(function (it) {
+          var li = document.createElement("li");
+          var name = document.createElement(it.edit ? "a" : "strong");
+          name.textContent = it.title || ("#" + it.id);
+          if (it.edit) { name.href = it.edit; name.target = "_blank"; name.rel = "noopener"; }
+          li.appendChild(name);
+          describe(it).forEach(function (part) {
+            var span = document.createElement(part.code ? "code" : "span");
+            if (!part.code) span.className = "cdg-webp-review-reason";
+            span.textContent = part.text;
+            li.appendChild(span);
+          });
+          ul.appendChild(li);
+        });
+        det.appendChild(ul);
+        el.appendChild(det);
+        if (actions && actions.length) {
+          var row = document.createElement("div");
+          row.className = "cdg-webp-review-actions";
+          actions.forEach(function (a) {
+            var b = document.createElement("button");
+            b.type = "button";
+            b.className = "cdg-btn " + (a.cls || "cdg-btn-secondary");
+            b.textContent = a.label;
+            b.addEventListener("click", function () { if (!busy) a.run(); });
+            row.appendChild(b);
+          });
+          el.appendChild(row);
+        }
+        el.hidden = false;
+      }
+
+      function reviewBulkIssues(issues) {
+        review("bulk",
+          "Review " + plural(issues.length, "skipped or failed image") + (issues.length >= 100 ? " (first 100)" : ""),
+          issues,
+          function (it) {
+            var parts = [];
+            if (it.file) parts.push({ text: it.file, code: true });
+            parts.push({ text: it.reason });
+            return parts;
+          });
+      }
+
+      function reviewMissing(data) {
+        var items = data.missing || [];
+        review("replace",
+          "Review " + plural(items.length, "image") + " without a WebP copy",
+          items,
+          function (it) { return [{ text: (it.files || []).join(", "), code: true }]; },
+          data.can_skip ? [{
+            label: "Skip these and replace the rest",
+            cls: "cdg-btn-warn",
+            run: function () {
+              window.cdgConfirm({
+                title: "Replace the other originals?",
+                body: "The " + plural(items.length, "image") + " listed stay as JPG/PNG and keep working. Every other original JPG/PNG is deleted. Restore brings them back while the backup exists.",
+                confirmLabel: "Replace originals",
+                danger: true,
+                typeToConfirm: "REPLACE"
+              }).then(function (ok) {
+                if (!ok) return;
+                review("replace", "", []);
+                runReplace(false, true);
+              });
+            }
+          }] : null);
       }
 
       function bar(key, cur, total) {
@@ -1012,6 +1141,39 @@
         btn("cleanup").textContent = cleaning ? "Resume cleanup" : "Delete leftover originals";
         btn("cleanup").disabled = busy || !info.enabled ||
           (!cleaning && (!info.fresh_backup || !info.leftover_originals));
+
+        syncSteps(st);
+      }
+
+      // Stepper: done / current / locked, worked out from the status payload.
+      var STATE_LABEL = { done: "Done", current: "Next", locked: "Needs a current backup", off: "" };
+      function syncSteps(st) {
+        var lr = info.last_replace || {};
+        var running = function (ph) { return st.phase === ph && !st.done; };
+        var converted = !!(info.last_run && info.last_run.finished_at) && !running("converting");
+        var replaced = !!lr.finished_at && !lr.restored_at && !running("replacing");
+        var s = {};
+        if (!info.enabled) {
+          s = { convert: "off", backup: "off", replace: "off", cleanup: "off" };
+        } else {
+          s.convert = converted ? "done" : "current";
+          s.backup = info.fresh_backup ? "done" : (converted ? "current" : "");
+          s.replace = replaced ? "done" : (running("replacing") ? "current" : (!info.fresh_backup ? "locked" : (converted ? "current" : "")));
+          s.cleanup = !info.leftover_originals && !running("cleaning") ? "done"
+            : (running("cleaning") ? "current" : (!info.fresh_backup ? "locked" : ""));
+        }
+        // Only one step reads as "Next": the first one that is current.
+        var seen = false;
+        ["convert", "backup", "replace", "cleanup"].forEach(function (k) {
+          var li = root.querySelector('[data-step="' + k + '"]');
+          if (!li || li.hidden) return;
+          var v = s[k] || "";
+          if (v === "current") { if (seen) v = ""; seen = true; }
+          li.setAttribute("data-state", v);
+          var lab = li.querySelector("[data-step-state]");
+          if (lab) lab.textContent = STATE_LABEL[v] || "";
+          if (v === "current") li.setAttribute("aria-current", "step"); else li.removeAttribute("aria-current");
+        });
       }
 
       function render() {
@@ -1029,6 +1191,9 @@
           }
         }
         $("#cdg-webp-summary").textContent = parts.join(" ");
+        if (!(st.phase === "converting" && !st.done)) {
+          reviewBulkIssues((info.last_run && info.last_run.issues) || []);
+        }
 
         var latest = info.backups[0];
         if (latest) {
@@ -1081,6 +1246,7 @@
       function runBulk(resume) {
         setBusy(true, "bulk");
         msg("bulk", "", "");
+        review("bulk", "", []);
         bar("bulk", 0, 1);
         var step = function (st) {
           bar("bulk", st.cursor || 0, st.total || 0);
@@ -1110,9 +1276,10 @@
         return "Updating content: " + (st.cursor || 0) + " of " + (st.total || 0) + " posts (" + (st.posts_modified || 0) + " changed)";
       }
 
-      function runReplace(resume) {
+      function runReplace(resume, skipMissing) {
         setBusy(true, "replace");
         msg("replace", "", "");
+        review("replace", "", []);
         bar("replace", 0, 1);
         var step = function (st) {
           bar("replace", st.cursor || 0, st.total || 0);
@@ -1120,7 +1287,10 @@
           if (st.error) throw new Error(st.error);
           return st;
         };
-        return post(resume ? "tick_replace" : "start_replace").then(step).then(function loop(st) {
+        var start = resume
+          ? post("tick_replace")
+          : post("start_replace", skipMissing ? { skip_missing: "1" } : null);
+        return start.then(step).then(function loop(st) {
           if (st.done) return st;
           return post("tick_replace").then(step).then(loop);
         }).then(function (st) {
@@ -1132,7 +1302,9 @@
             (st.attachments_skipped ? ", " + st.attachments_skipped + " skipped (no WebP for every size)" : "") +
             ". Purge your page cache (SpinupWP or any caching plugin) so visitors don\u2019t get old pages.", "ok");
         }).catch(function (e) {
+          bar("replace", null);
           msg("replace", e.message, "error");
+          if (e.data && e.data.missing) reviewMissing(e.data);
         }).then(function () { setBusy(false); return refresh(); });
       }
 
@@ -1256,20 +1428,36 @@
           }).then(function () { setBusy(false); return refresh(); });
         } else if (act === "replace") {
           var resume = st.phase === "replacing" && !st.done;
-          if (resume || window.confirm(
-            "Replace originals with WebP?\n\n" +
-            "This rewrites image links across your content and PERMANENTLY DELETES the original JPG/PNG files. " +
-            "You can undo it with Restore only while the backup exists.\n\nContinue?")) {
-            runReplace(resume);
+          if (resume) {
+            runReplace(true);
+          } else {
+            window.cdgConfirm({
+              title: "Replace originals with WebP?",
+              body: "This rewrites image links across your content and deletes the original JPG/PNG files. Restore can undo it only while the backup exists.",
+              confirmLabel: "Replace originals",
+              danger: true,
+              typeToConfirm: "REPLACE"
+            }).then(function (ok) { if (ok) runReplace(false); });
           }
         } else if (act === "cleanup") {
           var cresume = st.phase === "cleaning" && !st.done;
-          if (cresume || window.confirm(
-            "Delete leftover originals?\n\nOnly originals that nothing on your site links to are removed, and your backup can bring them back.\n\nContinue?")) {
-            runCleanup(cresume);
+          if (cresume) {
+            runCleanup(true);
+          } else {
+            window.cdgConfirm({
+              title: "Delete leftover originals?",
+              body: "Only originals that nothing on your site links to are removed. Your backup can bring them back.",
+              confirmLabel: "Delete leftovers",
+              danger: true
+            }).then(function (ok) { if (ok) runCleanup(false); });
           }
         } else if (act === "restore") {
-          if (window.confirm("Restore originals from the latest backup?\n\nOriginal files are put back and image links are switched back to them.")) {
+          window.cdgConfirm({
+            title: "Restore originals from the latest backup?",
+            body: "Original files are put back and image links are switched back to them.",
+            confirmLabel: "Restore"
+          }).then(function (ok) {
+            if (!ok) return;
             setBusy(true);
             msg("replace", "Restoring… do not close this page.", "");
             post("start_restore").then(function (r) {
@@ -1279,11 +1467,174 @@
             }).catch(function (e) {
               msg("replace", e.message, "error");
             }).then(function () { setBusy(false); return refresh(); });
-          }
+          });
         }
       });
 
       refresh();
+    })();
+
+    // ── Shell: save bar + unsaved-changes guard ──
+    (function () {
+      var form = document.getElementById("cdg-settings-form");
+      var bar = document.querySelector(".cdg-savebar");
+      if (!form || !bar) return;
+
+      var text = bar.querySelector("[data-savebar-text]");
+      var submitting = false;
+      var snapshot = null;
+
+      // name => joined values, skipping the nonce/referer and buttons.
+      function serialize() {
+        var map = {};
+        var fd = new FormData(form);
+        fd.forEach(function (v, k) {
+          if (k === "cdg_core_nonce" || k === "_wp_http_referer" || k === "cdg_core_tab") return;
+          if (typeof v !== "string") return;
+          map[k] = (map[k] ? map[k] + "\u0000" : "") + v;
+        });
+        // Unchecked boxes are absent from FormData; record them as "" so
+        // turning one off counts as a change.
+        Array.prototype.forEach.call(form.querySelectorAll('input[type="checkbox"][name]'), function (cb) {
+          if (!(cb.name in map)) map[cb.name] = "";
+        });
+        return map;
+      }
+
+      function changedCount() {
+        if (!snapshot) return 0;
+        var now = serialize(), n = 0, seen = {};
+        Object.keys(now).forEach(function (k) { seen[k] = 1; if (now[k] !== snapshot[k]) n++; });
+        Object.keys(snapshot).forEach(function (k) { if (!seen[k] && snapshot[k] !== "") n++; });
+        return n;
+      }
+
+      function sync() {
+        var n = changedCount();
+        if (n > 0) {
+          bar.setAttribute("data-state", "dirty");
+          text.textContent = n === 1 ? "1 unsaved change" : n + " unsaved changes";
+        } else if (bar.getAttribute("data-state") === "dirty") {
+          bar.setAttribute("data-state", "clean");
+        }
+      }
+
+      var t = null;
+      function queue() { clearTimeout(t); t = setTimeout(sync, 60); }
+
+      form.addEventListener("input", queue);
+      form.addEventListener("change", queue);
+      // Media pickers, icon pickers and repeaters change fields from script
+      // without firing input events; a click anywhere re-checks.
+      form.addEventListener("click", queue);
+      // Rows removed after a confirm dialog (outside the form) need a re-check too.
+      if (window.MutationObserver) {
+        new MutationObserver(queue).observe(form, { childList: true, subtree: true });
+      }
+
+      form.addEventListener("submit", function () { submitting = true; });
+
+      bar.querySelector("[data-savebar-discard]").addEventListener("click", function () {
+        submitting = true;
+        window.location.reload();
+      });
+
+      window.addEventListener("beforeunload", function (e) {
+        if (submitting || changedCount() === 0) return;
+        e.preventDefault();
+        e.returnValue = "";
+      });
+
+      // Snapshot after every other initializer on the page has run.
+      setTimeout(function () { snapshot = serialize(); }, 0);
+
+      if (bar.getAttribute("data-state") === "saved") {
+        setTimeout(function () {
+          if (bar.getAttribute("data-state") === "saved") bar.setAttribute("data-state", "clean");
+        }, 3500);
+        // Drop settings-updated from the URL so a reload doesn't re-show it.
+        if (window.history && history.replaceState) {
+          history.replaceState(null, "", window.location.href.replace(/([?&])settings-updated=true&?/, "$1").replace(/[?&]$/, ""));
+        }
+      }
+    })();
+
+    // ── Shell: section select (phone width) ──
+    var sectionSelect = document.querySelector("[data-section-select]");
+    if (sectionSelect) {
+      sectionSelect.addEventListener("change", function () { window.location.href = sectionSelect.value; });
+    }
+
+    // ── Shell: search every settings section ──
+    (function () {
+      var wrap = document.querySelector(".cdg-settings-search");
+      if (!wrap) return;
+      var input = wrap.querySelector("input");
+      var list = wrap.querySelector(".cdg-search-results");
+      var index = null, loading = null, active = -1;
+
+      function load() {
+        if (index || loading) return loading;
+        loading = fetch(wrap.getAttribute("data-index-url"), { credentials: "same-origin" })
+          .then(function (r) { return r.json(); })
+          .then(function (j) { index = (j && j.success && j.data) || []; render(); })
+          .catch(function () { index = []; });
+        return loading;
+      }
+
+      function open(on) {
+        list.hidden = !on;
+        input.setAttribute("aria-expanded", on ? "true" : "false");
+      }
+
+      function render() {
+        var q = input.value.trim().toLowerCase();
+        list.textContent = "";
+        active = -1;
+        if (!q) { open(false); return; }
+        if (!index) { open(true); var w = document.createElement("div"); w.className = "cdg-search-empty"; w.textContent = "Loading…"; list.appendChild(w); return; }
+        var hits = index.filter(function (it) {
+          return (it.label + " " + it.card + " " + it.section).toLowerCase().indexOf(q) !== -1;
+        }).slice(0, 10);
+        if (!hits.length) {
+          var e = document.createElement("div"); e.className = "cdg-search-empty";
+          e.textContent = "No settings match “" + input.value.trim() + "”.";
+          list.appendChild(e);
+        }
+        hits.forEach(function (it, i) {
+          var a = document.createElement("a");
+          a.href = it.url; a.id = "cdg-sr-" + i; a.setAttribute("role", "option");
+          var b = document.createElement("strong"); b.textContent = it.label;
+          var sp = document.createElement("span"); sp.textContent = it.section + (it.card ? " › " + it.card : "");
+          a.appendChild(b); a.appendChild(sp);
+          list.appendChild(a);
+        });
+        open(true);
+      }
+
+      function move(d) {
+        var items = list.querySelectorAll("a");
+        if (!items.length) return;
+        active = (active + d + items.length) % items.length;
+        Array.prototype.forEach.call(items, function (a, i) { a.setAttribute("aria-selected", i === active ? "true" : "false"); });
+        input.setAttribute("aria-activedescendant", items[active].id);
+        items[active].scrollIntoView({ block: "nearest" });
+      }
+
+      input.addEventListener("focus", load);
+      input.addEventListener("input", function () { load(); render(); });
+      input.addEventListener("keydown", function (e) {
+        if (e.key === "ArrowDown") { e.preventDefault(); move(1); }
+        else if (e.key === "ArrowUp") { e.preventDefault(); move(-1); }
+        else if (e.key === "Enter") {
+          var items = list.querySelectorAll("a");
+          var pick = items[active >= 0 ? active : 0];
+          e.preventDefault(); // never submit the settings form from here
+          if (pick) window.location.href = pick.href;
+        } else if (e.key === "Escape") { open(false); }
+      });
+      // Inside the settings form, Enter in the search box must never submit it.
+      document.addEventListener("click", function (e) { if (!wrap.contains(e.target)) open(false); });
     })();
 
   });

@@ -31,6 +31,12 @@ class CDG_Core_WebP_Bulk
     private const LAST_RUN_OPTION = "cdg_webp_bulk_last_run";
 
     /**
+     * Most skipped/failed images remembered per bulk run (for the review
+     * list under step 1).
+     */
+    private const ISSUES_MAX = 100;
+
+    /**
      * Site option key for the last completed replace step.
      */
     private const LAST_REPLACE_OPTION = "cdg_webp_bulk_last_replace";
@@ -89,6 +95,23 @@ class CDG_Core_WebP_Bulk
      *
      * @return bool
      */
+    /**
+     * Figures for the Core Overview screen.
+     *
+     * @return array{enabled:bool, candidates:int, webp:int, last_run:array<string,mixed>|null}
+     */
+    public static function summary(): array
+    {
+        $by_mime = wp_count_attachments();
+        $run = get_option(self::LAST_RUN_OPTION, null);
+        return [
+            "enabled" => (bool) CDG_Core::get_instance()->get_setting("enable_webp"),
+            "candidates" => (int) ($by_mime->{"image/jpeg"} ?? 0) + (int) ($by_mime->{"image/png"} ?? 0),
+            "webp" => (int) ($by_mime->{"image/webp"} ?? 0),
+            "last_run" => is_array($run) ? $run : null,
+        ];
+    }
+
     private function feature_enabled(): bool
     {
         return (bool) $this->plugin->get_setting("enable_webp");
@@ -213,6 +236,7 @@ class CDG_Core_WebP_Bulk
                 "converted" => $status["converted"] ?? 0,
                 "skipped" => $status["skipped"] ?? 0,
                 "failed" => $status["failed"] ?? 0,
+                "issues" => $status["issues"] ?? [],
                 "outcome" => "cancelled",
             ]);
         }
@@ -233,7 +257,13 @@ class CDG_Core_WebP_Bulk
 
         $this->require_feature_enabled();
 
-        $blocked = $this->replace_gate();
+        // The admin can choose to go ahead without the images that have no
+        // WebP copy: the attachment switch already refuses (and leaves
+        // untouched) any image missing a WebP file for any size, and links
+        // are only rewritten to .webp files that exist.
+        $skip_missing = !empty($_POST["skip_missing"]);
+
+        $blocked = $this->replace_gate($skip_missing);
         if ($blocked !== null) {
             wp_send_json_error($blocked);
         }
@@ -628,10 +658,54 @@ class CDG_Core_WebP_Bulk
             "fresh_backup" => $this->has_fresh_backup(),
             "leftover_originals" => $this->count_leftover_originals(),
             "status" => $this->get_status(),
-            "last_run" => get_option(self::LAST_RUN_OPTION, null),
+            "last_run" => $this->last_run_for_display(),
             "last_replace" => get_option(self::LAST_REPLACE_OPTION, null),
             "backups" => $backups,
         ]);
+    }
+
+    /**
+     * Last bulk run summary, with each skipped/failed image given a title
+     * and edit link so it can be reviewed from the settings page.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function last_run_for_display(): ?array
+    {
+        $run = get_option(self::LAST_RUN_OPTION, null);
+        if (!is_array($run)) {
+            return null;
+        }
+        $run["issues"] = $this->describe_issues((array) ($run["issues"] ?? []));
+        return $run;
+    }
+
+    /**
+     * @param array<int, mixed> $issues
+     * @return array<int, array{id:int, title:string, edit:string, file:string, reason:string}>
+     */
+    private function describe_issues(array $issues): array
+    {
+        $labels = [
+            "missing" => "File is missing from the uploads folder",
+            "not_raster" => "File is not a .jpg, .jpeg or .png",
+            "failed" => "WebP conversion or compression failed",
+        ];
+        $out = [];
+        foreach ($issues as $issue) {
+            if (!is_array($issue) || empty($issue["id"])) {
+                continue;
+            }
+            $id = (int) $issue["id"];
+            $out[] = [
+                "id" => $id,
+                "title" => html_entity_decode(get_the_title($id) ?: "#" . $id, ENT_QUOTES),
+                "edit" => (string) get_edit_post_link($id, "raw"),
+                "file" => (string) ($issue["file"] ?? ""),
+                "reason" => $labels[$issue["reason"] ?? ""] ?? "Skipped",
+            ];
+        }
+        return $out;
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -652,8 +726,8 @@ class CDG_Core_WebP_Bulk
         \WP_CLI::add_command("cdg webp convert", function (): void {
             $this->cli_convert();
         });
-        \WP_CLI::add_command("cdg webp replace", function (): void {
-            $this->cli_replace();
+        \WP_CLI::add_command("cdg webp replace", function (array $args = [], array $assoc_args = []): void {
+            $this->cli_replace($args, $assoc_args);
         });
         \WP_CLI::add_command("cdg webp restore", function (): void {
             $this->cli_restore();
@@ -716,11 +790,11 @@ class CDG_Core_WebP_Bulk
     /**
      * CLI: drive the full replace step to completion.
      */
-    public function cli_replace(): void
+    public function cli_replace(array $args = [], array $assoc_args = []): void
     {
-        $blocked = $this->replace_gate();
+        $blocked = $this->replace_gate(!empty($assoc_args["skip-missing"]));
         if ($blocked !== null) {
-            \WP_CLI::error($blocked["message"]);
+            \WP_CLI::error($blocked["message"] . " Pass --skip-missing to replace everything else.");
         }
 
         $this->set_status($this->init_replace_status());
@@ -798,6 +872,7 @@ class CDG_Core_WebP_Bulk
                 "converted" => $status["converted"] ?? 0,
                 "skipped" => $status["skipped"] ?? 0,
                 "failed" => $status["failed"] ?? 0,
+                "issues" => $status["issues"] ?? [],
                 "outcome" => "completed",
             ]);
             $this->set_status($status);
@@ -807,6 +882,16 @@ class CDG_Core_WebP_Bulk
         $converted = (int) ($status["converted"] ?? 0);
         $skipped = (int) ($status["skipped"] ?? 0);
         $failed = (int) ($status["failed"] ?? 0);
+        $issues = is_array($status["issues"] ?? null) ? $status["issues"] : [];
+        $note = static function (int $id, string $reason, $file = "") use (&$issues): void {
+            if (count($issues) < self::ISSUES_MAX) {
+                $issues[] = [
+                    "id" => $id,
+                    "reason" => $reason,
+                    "file" => is_string($file) ? wp_basename($file) : "",
+                ];
+            }
+        };
 
         // Stop early when a batch is slow (big images, compression) so a
         // single request never runs into PHP's time limit; the cursor
@@ -822,10 +907,12 @@ class CDG_Core_WebP_Bulk
             $file = get_attached_file($id);
             if (!is_string($file) || empty($file) || !file_exists($file)) {
                 $skipped++;
+                $note((int) $id, "missing", $file);
                 continue;
             }
             if (!$support->should_convert($file)) {
                 $skipped++;
+                $note((int) $id, "not_raster", $file);
                 continue;
             }
 
@@ -854,9 +941,11 @@ class CDG_Core_WebP_Bulk
                 $converted++;
             } else {
                 $failed++;
+                $note((int) $id, "failed", $file);
             }
         }
 
+        $status["issues"] = $issues;
         $status["cursor"] = $cursor + $processed;
         $status["converted"] = $converted;
         $status["skipped"] = $skipped;
@@ -905,9 +994,11 @@ class CDG_Core_WebP_Bulk
     /**
      * Preconditions for the destructive replace step.
      *
-     * @return array{message:string, missing?:string[]}|null Null when clear to run
+     * @param bool $skip_missing Go ahead even when some images have no WebP
+     *                           copy; those images are left untouched.
+     * @return array{message:string, missing?:array<int,array<string,mixed>>, can_skip?:bool}|null Null when clear to run
      */
-    private function replace_gate(): ?array
+    private function replace_gate(bool $skip_missing = false): ?array
     {
         if (!$this->has_fresh_backup()) {
             return [
@@ -916,16 +1007,25 @@ class CDG_Core_WebP_Bulk
             ];
         }
 
-        // Refuse to run if any original is missing its WebP sibling — that
-        // would create broken image references after the rewrite.
+        if ($skip_missing) {
+            return null;
+        }
+
+        // Stop and ask if any original is missing its WebP sibling. Those
+        // images would be skipped (kept as JPG/PNG), so the admin gets to
+        // review them and decide whether to go ahead without them.
         $missing = $this->find_orphans();
         if (!empty($missing)) {
+            $items = $this->describe_orphans($missing);
             return [
                 "message" => sprintf(
-                    "%d image file(s) are missing WebP siblings. Run bulk conversion again before replacing.",
+                    "%s missing a WebP copy (%d file%s). Re-run step 1 to try them again, or skip them: they stay as JPG/PNG and everything else is replaced.",
+                    count($items) === 1 ? "1 image is" : count($items) . (count($missing) > 100 ? "+" : "") . " images are",
                     count($missing),
+                    count($missing) === 1 ? "" : "s",
                 ),
-                "missing" => array_slice($missing, 0, 20),
+                "missing" => $items,
+                "can_skip" => true,
             ];
         }
 
@@ -1621,11 +1721,37 @@ class CDG_Core_WebP_Bulk
     }
 
     /**
+     * Group missing-WebP files by attachment for the review list. Only file
+     * names leave the server, never full paths.
+     *
+     * @param array<string, int> $missing File path => attachment ID
+     * @return array<int, array{id:int, title:string, edit:string, files:string[]}>
+     */
+    private function describe_orphans(array $missing): array
+    {
+        $by_id = [];
+        foreach ($missing as $path => $id) {
+            $by_id[(int) $id][] = wp_basename((string) $path);
+        }
+
+        $out = [];
+        foreach ($by_id as $id => $files) {
+            $out[] = [
+                "id" => $id,
+                "title" => html_entity_decode(get_the_title($id) ?: "#" . $id, ENT_QUOTES),
+                "edit" => (string) get_edit_post_link($id, "raw"),
+                "files" => array_values(array_unique($files)),
+            ];
+        }
+        return $out;
+    }
+
+    /**
      * Find PNG/JPG files (full size and every size variant) that are
      * missing a WebP sibling. The replace step refuses to run while any
      * are missing. Pages through the whole library.
      *
-     * @return string[] Missing file paths (capped at ~100)
+     * @return array<string, int> Missing file path => attachment ID (capped at ~100)
      */
     private function find_orphans(): array
     {
@@ -1643,7 +1769,7 @@ class CDG_Core_WebP_Bulk
                 foreach ($this->attachment_files((int) $id) as $f) {
                     $webp = $support->webp_path_for($f);
                     if ($webp !== null && !$support->webp_exists($webp)) {
-                        $missing[] = $f;
+                        $missing[$f] = (int) $id;
                         if (count($missing) > 100) {
                             break 3;
                         }
