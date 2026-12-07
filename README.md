@@ -2,7 +2,7 @@
 
 WordPress optimizations, security hardening, and agency features for Crawford Design Group client sites.
 
-## Version 1.13.0
+## Version 1.16.0
 
 ### Requirements
 
@@ -15,7 +15,7 @@ WordPress optimizations, security hardening, and agency features for Crawford De
 
 1. Upload the `cdg-core/` folder to `/wp-content/plugins/`
 2. Activate **CDG Core** from the Plugins page
-3. Visit **Settings > CDG Core** to configure
+3. Visit **Core › Overview** (top-level admin menu) to see site status, or **Core › Settings** to configure
 
 ### Features
 
@@ -38,7 +38,7 @@ WordPress optimizations, security hardening, and agency features for Crawford De
 - **Sidebar Menu Management** - rename/hide sidebar items and submenus per role
 - Admin branding & default admin CSS
 - **Site Access** - staging protection (noindex everywhere but the Live Site URL), a shared site password, and maintenance mode with a 503 and an optional Divi-built page
-- **Redirects** (Tools > Redirects) - exact / wildcard / regex redirects (301, 302, 307, 410), hit counts, a 404 log, CSV import/export
+- **Redirects** (Core › Redirects) - exact / wildcard / regex redirects (301, 302, 307, 410), hit counts, a 404 log, CSV import/export
 - **Admin Columns** - ACF field values and featured images as sortable list-screen columns, per post type
 - **Replace Media** - swap a Media Library file and keep its URL; sizes and WebP copies are rebuilt
 - **User access** - sortable Last Login column, and disable/enable accounts without deleting them
@@ -59,11 +59,13 @@ plugins/
     |   +-- class-cpt-dashboard.php   <- CPT dashboard widgets
     |   +-- class-defaults.php        <- Comments & Divi defaults
     |   +-- class-documentation.php   <- Documentation CPT
+    |   +-- class-site-guide.php      <- Site guide dashboard widget
     |   +-- class-font-support.php    <- Font upload support
     |   +-- class-gf-auto-page.php    <- GF auto page generation
     |   +-- class-gravity-forms.php   <- GF/Divi compatibility
     |   +-- class-site-access.php     <- Staging noindex, site password, maintenance mode
-    |   +-- class-redirects.php       <- Tools > Redirects: redirects + 404 log
+    |   +-- class-overview.php        <- Core › Overview: status tiles + needs-attention list
+    |   +-- class-redirects.php       <- Core › Redirects: redirects + 404 log
     |   +-- class-admin-columns.php   <- ACF field columns on list screens
     |   +-- class-media-replace.php   <- Replace a media file in place
     |   +-- class-user-access.php     <- Last Login column, disable accounts
@@ -87,22 +89,26 @@ plugins/
             +-- gf-auto-page.css
 ```
 
-### Settings Tabs
+### Settings Sections
 
-| Tab                | Description                                                                           |
-| ------------------ | ------------------------------------------------------------------------------------- |
-| **Features**       | CPT dashboard widgets                                                                 |
-| **Documentation**  | Documentation system settings, plus article and category management                   |
-| **WP Cleanup**     | Comments, Divi Projects, Post renaming, head cleanup, dashboard widgets               |
-| **Site Access**    | Live Site URL / staging noindex, site password, maintenance mode, public preview links |
-| **Security**       | XML-RPC, dangerous uploads, X-Powered-By, code editor                                 |
-| **Performance**    | Gutenberg, queries, images, revisions, heartbeat, transient cleanup, SVG/Font/Lottie uploads |
-| **Admin**          | Branding, theme color, custom CSS, login page, admin notices panel                    |
-| **Roles**          | Custom Manager / Staff roles; Agency auto-assigned by email                           |
-| **Admin Columns**  | ACF fields and featured image as list-screen columns, per post type                  |
-| **Sidebar**        | Rename/hide sidebar menu items and submenus per role, plus per-role Plugin Visibility  |
-| **Code Snippets**  | Admin-managed CSS, JS, HTML, and PHP snippets                                          |
-| **Guide**          | In-admin reference for the plugin's features                                           |
+Settings live at **Core › Settings**, grouped in the sidebar. Each section saves only its own settings.
+
+| Group           | Section              | Description                                                                            |
+| --------------- | -------------------- | -------------------------------------------------------------------------------------- |
+| **Site**        | **Site Access**      | Live Site URL / staging noindex, site password, maintenance mode, public preview links |
+|                 | **Content Types**    | Comments, Divi Projects, default Posts, post renaming                                  |
+|                 | **Documentation**    | Documentation system settings, plus article and category management                   |
+| **Performance** | **Speed & Database** | Gutenberg, queries, revisions, transient cleanup, heartbeat, head cleanup              |
+|                 | **Images**           | Upload optimization, lazy loading, image sizes, and the existing-images stepper        |
+| **Security**    | **Hardening**        | XML-RPC, dangerous uploads, X-Powered-By, code editor, SVG/Font/Lottie uploads         |
+|                 | **Roles & Access**   | Custom Manager / Staff roles; Agency auto-assigned by email                            |
+| **Admin**       | **Branding & Login** | Login page, admin branding, theme color, custom admin CSS                              |
+|                 | **Dashboard**        | CPT dashboard widgets and default dashboard widgets                                    |
+|                 | **Admin Menu**       | Rename/hide sidebar menu items and submenus per role, plus per-role Plugin Visibility  |
+|                 | **List Columns**     | ACF fields and featured image as list-screen columns, per post type                    |
+|                 | **Notices**          | Admin notices panel                                                                    |
+| **Developer**   | **Code Snippets**    | Admin-managed CSS, JS, HTML, and PHP snippets                                          |
+|                 | **Guide & Help**     | In-admin reference for the plugin's features                                           |
 
 ### SpinupWP Compatibility
 
@@ -292,6 +298,31 @@ Installed sites will see the update within ~12 hours (WordPress's normal update-
 Auto-updates are not enabled by default. If you want a given site to apply releases unattended, an admin can turn on "Enable auto-updates" for CDG Core from that site's Plugins page — this uses WordPress's own fatal-error-protected update path.
 
 ### Changelog
+
+#### 1.16.0
+
+- **New: Site guide dashboard widget.** One widget replaces the old one-widget-per-category documentation widgets. *Full* style: search across every article, category chips with counts, a pinned *Start here* article (the first article in a "Getting Started" category; filter `cdg_core_site_guide_pinned` to change it), and the most recently updated articles with a one-line summary (the excerpt, or the first sentence) and a *New* badge for 14 days. *Compact* style: search plus a tile per category. Empty categories are hidden. With no published articles, editors don't see the widget and admins get a "Write the first article" box. On phones the chips become a Category dropdown. *Browse all articles* opens a new index of every article at Tools › Documentation.
+
+#### 1.15.0
+
+- **New top-level "Core" menu.** Overview, Settings, Redirects, Autoloaded Options and Security Audit now sit together under one menu instead of being spread across Settings and Tools. Old bookmarks (`options-general.php?page=cdg-core`, `tools.php?page=…`, `&tab=…`) redirect to the new pages.
+- **New: Overview page.** Shows the environment, security audit result, autoload size against the limit, image optimization progress and 404s from the last week, plus a "Needs attention" list (live URL unset, search engines blocked on a live site, maintenance mode on, failed audit checks, autoload near the limit, image issues) with a link to fix each one.
+- **Settings regrouped.** Sections are grouped into Site, Performance, Security, Admin and Developer, and named for what they do (Speed & Database, Images, Hardening, Branding & Login, List Columns, Notices…). Each section saves only its own settings, so saving one section never resets another.
+- **Save bar.** A sticky bar counts unsaved changes, offers Discard, and warns before you leave the page with unsaved changes. It replaces the save button in the sidebar.
+- **Settings search.** Find any setting by name from the page header; results jump to the card and highlight it.
+- Accessibility: every switch has a real label and `role="switch"`, visible keyboard focus everywhere, the active section is marked with `aria-current`, and off-state switches have enough contrast. On phones the section list becomes a dropdown.
+- Confirmations use an in-page dialog instead of the browser popup. Replacing originals with WebP asks you to type REPLACE.
+- Image Optimization: the four tools are now a numbered stepper that shows which steps are done, which comes next, and which are locked until you have a current backup.
+- Autoloaded Options: shared page header, a meter showing the active size against the 800 KB limit, a filter box with *Page builder only* and *Hide protected*, and a lock icon on protected options.
+- Security Audit and Redirects use the shared page header and SVG status icons. Redirect tabs show the number of redirects and 404s from the last week, and redirect types are color-coded.
+
+#### 1.14.0
+
+- **Autoloaded Options: bulk select.** Tick several options (or the select-all box) and click *Disable Selected*; the header shows how many are selected and their combined size. Recent Changes gets the same checkboxes with *Re-enable Selected*. Protected options have no checkbox and are still refused server-side. Each change is still logged on its own so it can be undone individually (the log now keeps 200 entries and shows the latest 25).
+- Autoloaded Options: the summary now shows the **active (not disabled)** autoload size — the number WordPress warns about — alongside the total including options disabled here, plus a "saved" badge for options disabled from this screen.
+- Security Audit: the WP_DEBUG check follows SpinupWP's recommendation to leave `WP_DEBUG` on with the log outside the webroot. `WP_DEBUG` on with `WP_DEBUG_DISPLAY` off now passes on SpinupWP (or when the log is outside the webroot); it only fails when errors are shown on screen. A SpinupWP note is added under Recommended Action.
+- Redirects: CDG icon next to the page title, Note sits on the same row as Match and Type, and more space between the Add and list cards.
+- Image Optimization: step 1 now remembers which images it skipped or failed and why (file missing, not a JPG/PNG, conversion failed), with a *Review* list linking to each image. Step 3 no longer hard-blocks when some images have no WebP copy: it lists them and offers *Skip these and replace the rest*. Those images stay as JPG/PNG and untouched. WP-CLI: `wp cdg webp replace --skip-missing`.
 
 #### 1.13.0
 

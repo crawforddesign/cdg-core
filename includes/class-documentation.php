@@ -32,25 +32,13 @@ class CDG_Core_Documentation
     ];
 
     /**
-     * Default dashboard column for each documentation category's widget
-     * (matched by term slug). 'normal' = column 1 (main), 'side' = column 2,
-     * 'column3' = column 3. Any category not listed here falls back to
-     * 'normal'. Note: a 3rd/4th column only renders for users who have set
-     * "Number of Columns" to 3+ under Screen Options on the Dashboard page —
-     * that's a per-user WordPress preference this plugin doesn't override.
-     */
-    public const CATEGORY_DASHBOARD_COLUMNS = [
-        'getting-started' => 'normal',
-        'advanced'        => 'side',
-        'troubleshooting' => 'column3',
-    ];
-
-    /**
      * Plugin instance
      *
      * @var CDG_Core
      */
     private CDG_Core $plugin;
+
+    private CDG_Core_Site_Guide $site_guide;
 
     /**
      * Constructor
@@ -60,6 +48,7 @@ class CDG_Core_Documentation
     public function __construct(CDG_Core $plugin)
     {
         $this->plugin = $plugin;
+        $this->site_guide = new CDG_Core_Site_Guide($plugin);
         $this->setup_hooks();
     }
 
@@ -186,7 +175,8 @@ class CDG_Core_Documentation
     }
 
     /**
-     * Add dashboard widgets
+     * Add the Site guide dashboard widget (one widget for every category;
+     * see CDG_Core_Site_Guide).
      *
      * @return void
      */
@@ -200,127 +190,7 @@ class CDG_Core_Documentation
             return;
         }
 
-        $style = $this->plugin->get_setting('documentation_module_style');
-
-        if ($style === 'minimal') {
-            wp_add_dashboard_widget(
-                'cdg_documentation_minimal',
-                __('Quick Documentation', 'cdg-core'),
-                [$this, 'render_minimal_widget']
-            );
-        } else {
-            // Add one widget per category
-            $categories = get_terms([
-                'taxonomy' => self::TAXONOMY,
-                'hide_empty' => false,
-            ]);
-
-            if (!is_wp_error($categories)) {
-                foreach ($categories as $category) {
-                    $context = self::CATEGORY_DASHBOARD_COLUMNS[$category->slug] ?? 'normal';
-
-                    wp_add_dashboard_widget(
-                        'cdg_doc_' . $category->slug,
-                        sprintf(__('Docs: %s', 'cdg-core'), $category->name),
-                        [$this, 'render_category_widget'],
-                        null,
-                        ['category' => $category],
-                        $context
-                    );
-                }
-            }
-        }
-    }
-
-    /**
-     * Render minimal dashboard widget
-     *
-     * @return void
-     */
-    public function render_minimal_widget(): void
-    {
-        $categories = get_terms([
-            'taxonomy' => self::TAXONOMY,
-            'hide_empty' => false,
-        ]);
-
-        if (is_wp_error($categories) || empty($categories)) {
-            echo '<p>' . esc_html__('No documentation categories found.', 'cdg-core') . '</p>';
-            return;
-        }
-
-        echo '<div class="cdg-doc-buttons" style="display: flex; flex-direction: column; gap: 8px;">';
-        
-        foreach ($categories as $category) {
-            $url = admin_url('admin.php?page=cdg-doc-category&category=' . $category->slug);
-            printf(
-                '<a href="%s" class="button button-primary" style="text-align: center;">%s</a>',
-                esc_url($url),
-                esc_html($category->name)
-            );
-        }
-        
-        echo '</div>';
-    }
-
-    /**
-     * Render category dashboard widget
-     *
-     * @param mixed $post Post object (unused)
-     * @param array $args Widget arguments
-     * @return void
-     */
-    public function render_category_widget($post, array $args): void
-    {
-        $category = $args['args']['category'] ?? null;
-        
-        if (!$category) {
-            return;
-        }
-
-        $limit = $this->plugin->get_setting('documentation_widget_limit');
-
-        $docs = get_posts([
-            'post_type' => self::POST_TYPE,
-            'post_status' => 'publish',
-            'numberposts' => $limit,
-            'orderby' => 'menu_order title',
-            'order' => 'ASC',
-            'tax_query' => [
-                [
-                    'taxonomy' => self::TAXONOMY,
-                    'field' => 'term_id',
-                    'terms' => $category->term_id,
-                ],
-            ],
-        ]);
-
-        if (empty($docs)) {
-            printf(
-                '<p>%s</p>',
-                esc_html__('No documentation in this category.', 'cdg-core')
-            );
-            return;
-        }
-
-        echo '<ul style="margin: 0;">';
-        
-        foreach ($docs as $doc) {
-            // The viewer is a submenu of Tools, so its hook is tools_page_* and
-            // admin.php?page= won't resolve it — only admin-page-parented
-            // screens (like cdg-doc-category below) work that way.
-            $view_url = add_query_arg(
-                ['page' => 'cdg-view-doc', 'post_id' => $doc->ID],
-                admin_url('tools.php')
-            );
-            printf(
-                '<li style="margin-bottom: 8px;"><a href="%s" class="button" style="width: 100%%; text-align: left;">%s</a></li>',
-                esc_url($view_url),
-                esc_html($doc->post_title)
-            );
-        }
-        
-        echo '</ul>';
+        $this->site_guide->register();
     }
 
     /**
@@ -363,7 +233,7 @@ class CDG_Core_Documentation
     public function render_viewer(): void
     {
         if (!isset($_GET['post_id'])) {
-            $this->render_viewer_notice(__('No documentation specified.', 'cdg-core'));
+            $this->render_index();
             return;
         }
 
@@ -428,6 +298,52 @@ class CDG_Core_Documentation
                 </div>
             </div>
 
+        </div>
+        <?php
+    }
+
+    /**
+     * Every published article, grouped by category — the "Browse all
+     * articles" target of the Site guide widget.
+     */
+    private function render_index(): void
+    {
+        $terms = get_terms(['taxonomy' => self::TAXONOMY, 'hide_empty' => true]);
+        $total = (int) (wp_count_posts(self::POST_TYPE)->publish ?? 0);
+        ?>
+        <div class="wrap cdg-v2 cdg-doc-viewer">
+            <a class="cdg-doc-viewer-back" href="<?php echo esc_url(admin_url()); ?>">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+                <?php esc_html_e('Back to Dashboard', 'cdg-core'); ?>
+            </a>
+            <?php CDG_Core_Admin::page_header(__('Site guide', 'cdg-core'), '', sprintf(_n('%s article', '%s articles', $total, 'cdg-core'), number_format_i18n($total))); ?>
+            <?php if ($total === 0 || is_wp_error($terms) || empty($terms)): ?>
+                <div class="cdg-card"><div class="cdg-card-body"><div class="cdg-snippets-empty"><?php esc_html_e('No articles have been published yet.', 'cdg-core'); ?></div></div></div>
+            <?php else: ?>
+                <?php foreach ($terms as $term):
+                    $docs = get_posts([
+                        'post_type'   => self::POST_TYPE,
+                        'post_status' => 'publish',
+                        'numberposts' => -1,
+                        'orderby'     => ['menu_order' => 'ASC', 'title' => 'ASC'],
+                        'tax_query'   => [['taxonomy' => self::TAXONOMY, 'field' => 'term_id', 'terms' => $term->term_id]],
+                    ]);
+                    if (empty($docs)) {
+                        continue;
+                    } ?>
+                    <div class="cdg-card">
+                        <div class="cdg-card-header"><h2 class="cdg-card-title"><?php echo esc_html($term->name); ?></h2></div>
+                        <ul class="cdg-doc-index">
+                            <?php foreach ($docs as $doc): ?>
+                                <li>
+                                    <a href="<?php echo esc_url(CDG_Core_Site_Guide::article_url($doc->ID)); ?>"><?php echo esc_html(get_the_title($doc)); ?></a>
+                                    <?php if ($doc->post_excerpt !== ''): ?><span><?php echo esc_html($doc->post_excerpt); ?></span><?php endif; ?>
+                                </li>
+                            <?php endforeach; ?>
+                        </ul>
+                    </div>
+                <?php endforeach; ?>
+            <?php endif; ?>
         </div>
         <?php
     }

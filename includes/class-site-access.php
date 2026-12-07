@@ -488,7 +488,7 @@ button:hover{filter:brightness(.92)}
             return;
         }
 
-        $settings_url = admin_url('options-general.php?page=cdg-core-settings&tab=site_access');
+        $settings_url = CDG_Core_Admin::settings_url('site_access');
         $can_manage   = current_user_can('manage_options');
         $nodes        = [];
 

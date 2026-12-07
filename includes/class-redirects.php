@@ -2,7 +2,7 @@
 /**
  * Redirects
  *
- * Tools → Redirects: a redirect manager and a 404 log.
+ * Core → Redirects: a redirect manager and a 404 log.
  *
  * ── Redirects ───────────────────────────────────────────────────────────
  * Stored in {prefix}cdg_redirects. Three match types:
@@ -71,7 +71,7 @@ class CDG_Core_Redirects
 
         if (is_admin()) {
             add_action('admin_init', [$this, 'maybe_install']);
-            add_action('admin_menu', [$this, 'register_menu']);
+            add_action('admin_menu', [$this, 'register_menu'], 10); // Core submenu order: Redirects, Autoload, Security Audit
             foreach (['save', 'delete', 'toggle', 'bulk', 'import', 'export', 'clear_log', 'delete_log', 'log_setting'] as $a) {
                 add_action('admin_post_cdg_redirects_' . $a, [$this, 'handle_' . $a]);
             }
@@ -537,7 +537,7 @@ class CDG_Core_Redirects
     {
         wp_safe_redirect(add_query_arg(
             array_merge(['page' => self::PAGE_SLUG, 'view' => $view], $args),
-            admin_url('tools.php')
+            admin_url('admin.php')
         ));
         exit();
     }
@@ -727,7 +727,8 @@ class CDG_Core_Redirects
 
     public function register_menu(): void
     {
-        add_management_page(
+        add_submenu_page(
+            CDG_Core_Admin::MENU_SLUG,
             __('Redirects', 'cdg-core'),
             __('Redirects', 'cdg-core'),
             'manage_options',
@@ -738,7 +739,7 @@ class CDG_Core_Redirects
 
     private function url(array $args = []): string
     {
-        return add_query_arg(array_merge(['page' => self::PAGE_SLUG], $args), admin_url('tools.php'));
+        return add_query_arg(array_merge(['page' => self::PAGE_SLUG], $args), admin_url('admin.php'));
     }
 
     private function action_url(string $action, array $args = []): string
@@ -766,10 +767,17 @@ class CDG_Core_Redirects
             'log'       => __('404 Log', 'cdg-core'),
             'import'    => __('Import / Export', 'cdg-core'),
         ];
+        global $wpdb;
+        // phpcs:disable WordPress.DB
+        $tab_counts = [
+            'redirects' => (int) $wpdb->get_var('SELECT COUNT(*) FROM ' . self::table()),
+            'log'       => (int) $wpdb->get_var($wpdb->prepare('SELECT COUNT(*) FROM ' . self::log_table() . ' WHERE last_seen >= %s', gmdate('Y-m-d H:i:s', time() - WEEK_IN_SECONDS))),
+        ];
+        // phpcs:enable
         ?>
         <style>
         .cdg-rd-tabs{display:flex;gap:4px;margin:0 0 20px;border-bottom:1px solid var(--cdg-border,#e4e4e7)}
-        .cdg-rd-tabs a{padding:8px 14px;font-size:13px;font-weight:500;color:var(--cdg-muted-fg,#71717a);text-decoration:none;border-bottom:2px solid transparent;margin-bottom:-1px}
+        .cdg-rd-tabs a{padding:10px 14px;font-size:14px;font-weight:500;color:#3f3f46;text-decoration:none;border-bottom:2px solid transparent;margin-bottom:-1px}
         .cdg-rd-tabs a.cdg-active{color:var(--cdg-fg,#09090b);border-bottom-color:var(--cdg-fg,#09090b)}
         .cdg-rd-table{width:100%;border-collapse:collapse;font-size:13px}
         .cdg-rd-table th{text-align:left;font-size:11.5px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;color:var(--cdg-muted-fg,#71717a);padding:10px 12px;border-bottom:1px solid var(--cdg-border,#e4e4e7);white-space:nowrap}
@@ -778,11 +786,20 @@ class CDG_Core_Redirects
         .cdg-rd-table tr.cdg-rd-off td{opacity:.5}
         .cdg-rd-table code{font-size:12px;word-break:break-all}
         .cdg-rd-table .cdg-rd-num{text-align:right;white-space:nowrap}
+        .cdg-rd-tabs a{display:inline-flex;align-items:center;gap:6px}
+        .cdg-rd-count{font-size:12px;font-weight:500;color:#52525b}
+        .cdg-rd-count.is-alert{font-size:11px;font-weight:700;background:#c43d1b;color:#fff;border-radius:99px;padding:1px 7px}
+        .cdg-rd-type{display:inline-block;font-size:12px;font-weight:600;padding:2px 8px;border-radius:99px;background:#f4f4f5;color:#3f3f46}
+        .cdg-rd-type-301{background:#dcfce7;color:#166534}
+        .cdg-rd-type-302,.cdg-rd-type-307{background:#dbeafe;color:#1e40af}
         .cdg-rd-actions{white-space:nowrap}
         .cdg-rd-actions a{margin-right:10px;font-size:12.5px}
         .cdg-rd-actions a.cdg-rd-danger{color:#b91c1c}
         .cdg-rd-sub{color:var(--cdg-muted-fg,#71717a);font-size:12px;margin-top:3px}
-        .cdg-rd-form{display:grid;grid-template-columns:1fr 1fr;gap:12px 16px}
+        .cdg-rd-form{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px 16px}
+        .cdg-rd-form .cdg-rd-half{grid-column:span 2}
+        .cdg-rd-page .cdg-card + .cdg-card{margin-top:24px}
+        @media (max-width:782px){.cdg-rd-form{grid-template-columns:1fr}.cdg-rd-form .cdg-rd-half{grid-column:auto}}
         .cdg-rd-form label{display:block;font-size:12.5px;font-weight:500;margin-bottom:4px}
         .cdg-rd-form .cdg-rd-full{grid-column:1/-1}
         .cdg-rd-form .cdg-input,.cdg-rd-form .cdg-select{width:100%}
@@ -791,17 +808,17 @@ class CDG_Core_Redirects
         .cdg-rd-pill{display:inline-block;padding:1px 7px;border-radius:100px;font-size:11.5px;font-weight:600;background:#f4f4f5;border:1px solid #e4e4e7}
         .cdg-rd-pill-ok{background:#f0fdf4;border-color:#bbf7d0;color:#15803d}
         </style>
-        <div class="wrap cdg-v2">
-            <div class="cdg-page-header">
-                <div class="cdg-page-title">
-                    <h1><?php esc_html_e('Redirects', 'cdg-core'); ?></h1>
-                </div>
-            </div>
-            <hr class="wp-header-end" style="display:none">
+        <div class="wrap cdg-v2 cdg-rd-page">
+            <?php CDG_Core_Admin::page_header(__('Redirects', 'cdg-core')); ?>
 
-            <nav class="cdg-rd-tabs">
+            <nav class="cdg-rd-tabs" aria-label="<?php esc_attr_e('Redirect views', 'cdg-core'); ?>">
                 <?php foreach ($tabs as $id => $label): ?>
-                    <a href="<?php echo esc_url($this->url(['view' => $id])); ?>" class="<?php echo $view === $id ? 'cdg-active' : ''; ?>"><?php echo esc_html($label); ?></a>
+                    <a href="<?php echo esc_url($this->url(['view' => $id])); ?>" class="<?php echo $view === $id ? 'cdg-active' : ''; ?>"<?php echo $view === $id ? ' aria-current="page"' : ''; ?>>
+                        <?php echo esc_html($label); ?>
+                        <?php if (isset($tab_counts[$id]) && $tab_counts[$id] > 0): ?>
+                            <span class="cdg-rd-count<?php echo $id === 'log' ? ' is-alert' : ''; ?>"><?php echo esc_html(number_format_i18n($tab_counts[$id])); ?><?php echo $id === 'log' ? ' ' . esc_html__('this week', 'cdg-core') : ''; ?></span>
+                        <?php endif; ?>
+                    </a>
                 <?php endforeach; ?>
             </nav>
 
@@ -893,11 +910,11 @@ class CDG_Core_Redirects
                     <?php wp_nonce_field('cdg_redirects_save'); ?>
                     <input type="hidden" name="action" value="cdg_redirects_save">
                     <input type="hidden" name="id" value="<?php echo esc_attr((string) (int) $form['id']); ?>">
-                    <div>
+                    <div class="cdg-rd-half">
                         <label for="cdg-rd-source"><?php esc_html_e('Old URL (source)', 'cdg-core'); ?></label>
                         <input id="cdg-rd-source" type="text" name="source" class="cdg-input" required placeholder="/old-page" value="<?php echo esc_attr((string) $form['source']); ?>">
                     </div>
-                    <div>
+                    <div class="cdg-rd-half">
                         <label for="cdg-rd-target"><?php esc_html_e('New URL (target)', 'cdg-core'); ?></label>
                         <input id="cdg-rd-target" type="text" name="target" class="cdg-input" placeholder="/new-page" value="<?php echo esc_attr((string) $form['target']); ?>">
                     </div>
@@ -917,7 +934,7 @@ class CDG_Core_Redirects
                             <?php endforeach; ?>
                         </select>
                     </div>
-                    <div class="cdg-rd-full">
+                    <div class="cdg-rd-half">
                         <label for="cdg-rd-note"><?php esc_html_e('Note (optional)', 'cdg-core'); ?></label>
                         <input id="cdg-rd-note" type="text" name="note" class="cdg-input" maxlength="255" value="<?php echo esc_attr((string) $form['note']); ?>">
                     </div>
@@ -998,7 +1015,7 @@ class CDG_Core_Redirects
                                     <?php if ($r['note'] !== ''): ?><div class="cdg-rd-sub"><?php echo esc_html((string) $r['note']); ?></div><?php endif; ?>
                                 </td>
                                 <td><?php echo $r['target'] !== '' ? '<code>' . esc_html((string) $r['target']) . '</code>' : '<span class="cdg-rd-sub">—</span>'; ?></td>
-                                <td style="white-space:nowrap"><?php echo esc_html($this->status_label((int) $r['status'])); ?><?php if (!$r['enabled']): ?><div class="cdg-rd-sub"><?php esc_html_e('Disabled', 'cdg-core'); ?></div><?php endif; ?></td>
+                                <td style="white-space:nowrap"><span class="cdg-rd-type cdg-rd-type-<?php echo esc_attr((string) (int) $r['status']); ?>"><?php echo esc_html($this->status_label((int) $r['status'])); ?></span><?php if (!$r['enabled']): ?><div class="cdg-rd-sub"><?php esc_html_e('Disabled', 'cdg-core'); ?></div><?php endif; ?></td>
                                 <td class="cdg-rd-num">
                                     <?php echo esc_html(number_format_i18n((int) $r['hits'])); ?>
                                     <?php if ($r['last_hit']): ?><div class="cdg-rd-sub" title="<?php echo esc_attr((string) $r['last_hit']); ?>"><?php echo esc_html(mysql2date(get_option('date_format'), (string) $r['last_hit'])); ?></div><?php endif; ?>

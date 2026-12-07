@@ -17,8 +17,12 @@ class CDG_Core_Admin
   public function __construct(CDG_Core $plugin)
   {
     $this->plugin = $plugin;
-    add_action("admin_menu", [$this, "add_admin_menu"]);
+    add_action("admin_menu", [$this, "redirect_legacy_urls"], 1);
+    add_action("admin_menu", [$this, "add_admin_menu"], 9);
     add_action("admin_enqueue_scripts", [$this, "enqueue_assets"]);
+    add_action("wp_ajax_cdg_core_settings_index", [$this, "ajax_settings_index"]);
+
+    $this->overview = new CDG_Core_Overview($plugin);
     add_action("admin_init", [$this, "handle_form_submission"]);
     add_action("wp_ajax_cdg_core_user_search", [$this, "ajax_user_search"]);
   }
@@ -59,14 +63,175 @@ class CDG_Core_Admin
     wp_send_json_success($rows);
   }
 
+  public const MENU_SLUG = "cdg-core";
+  public const SETTINGS_SLUG = "cdg-core-settings";
+
+  /**
+   * Every Core admin screen (all under the top-level Core menu). They all
+   * get the shared design system.
+   */
+  public const CORE_PAGES = [
+    "cdg-core",
+    "cdg-core-settings",
+    "cdg-redirects",
+    "cdg-autoload-options",
+    "cdg-security-audit",
+  ];
+
+  /**
+   * Settings sections, in nav order, grouped. `parts` are the save groups
+   * a section owns (see sanitize_group()); saving a section only touches
+   * those fields, so a setting is never reset by saving another section.
+   */
+  private const SECTIONS = [
+    "site_access"   => ["label" => "Site Access", "group" => "Site", "parts" => ["site_access"]],
+    "content"       => ["label" => "Content Types", "group" => "Site", "parts" => ["content_types"]],
+    "documentation" => ["label" => "Documentation", "group" => "Site", "parts" => ["documentation"]],
+    "speed"         => ["label" => "Speed & Database", "group" => "Performance", "parts" => ["speed", "head_cleanup"]],
+    "media"         => ["label" => "Images", "group" => "Performance", "parts" => ["images"]],
+    "security"      => ["label" => "Hardening", "group" => "Security", "parts" => ["hardening", "uploads"]],
+    "roles"         => ["label" => "Roles & Access", "group" => "Security", "parts" => ["roles"]],
+    "branding"      => ["label" => "Branding & Login", "group" => "Admin", "parts" => ["login", "branding"]],
+    "dashboard"     => ["label" => "Dashboard", "group" => "Admin", "parts" => ["cpt_widgets", "dashboard_widgets"]],
+    "sidebar"       => ["label" => "Admin Menu", "group" => "Admin", "parts" => ["sidebar"]],
+    "columns"       => ["label" => "List Columns", "group" => "Admin", "parts" => ["columns"]],
+    "notices"       => ["label" => "Notices", "group" => "Admin", "parts" => ["notices"]],
+    "snippets"      => ["label" => "Code Snippets", "group" => "Developer", "parts" => ["snippets"]],
+    "guide"         => ["label" => "Guide & Help", "group" => "", "parts" => []],
+  ];
+
+  /** Old ?tab= values (bookmarks, links in notices) => new section. */
+  private const LEGACY_TABS = [
+    "features"    => "dashboard",
+    "cleanup"     => "content",
+    "performance" => "speed",
+    "admin"       => "branding",
+  ];
+
+  private CDG_Core_Overview $overview;
+
+  public static function resolve_section(string $id): string
+  {
+    $id = sanitize_key($id);
+    $id = self::LEGACY_TABS[$id] ?? $id;
+    return isset(self::SECTIONS[$id]) ? $id : "site_access";
+  }
+
+  /**
+   * URL of a Core admin page (all live under admin.php now).
+   *
+   * @param array<string, string|int> $args
+   */
+  public static function page_url(string $page, array $args = []): string
+  {
+    return add_query_arg(array_merge(["page" => $page], $args), admin_url("admin.php"));
+  }
+
+  /**
+   * @param array<string, string|int> $args
+   */
+  public static function settings_url(string $section = "", array $args = []): string
+  {
+    if ($section !== "") {
+      $args = array_merge(["section" => self::resolve_section($section)], $args);
+    }
+    return self::page_url(self::SETTINGS_SLUG, $args);
+  }
+
+  /**
+   * The shared page header used by every Core screen: logo, title and an
+   * optional right-hand slot (trusted HTML).
+   */
+  public static function page_header(string $title, string $right = "", string $badge = ""): void
+  {
+    echo '<div class="cdg-page-header"><div class="cdg-page-title">';
+    echo self::logo_svg(26); // phpcs:ignore WordPress.Security.EscapeOutput
+    echo "<h1>" . esc_html($title) . "</h1>";
+    if ($badge !== "") {
+      echo '<span class="cdg-badge">' . esc_html($badge) . "</span>";
+    }
+    echo "</div>";
+    if ($right !== "") {
+      echo '<div class="cdg-page-actions">' . $right . "</div>"; // phpcs:ignore WordPress.Security.EscapeOutput
+    }
+    echo '</div><hr class="wp-header-end" style="display:none">';
+  }
+
+  public static function logo_svg(int $size = 26, string $fill = "#f34f27"): string
+  {
+    $f = esc_attr($fill);
+    $out = '<svg height="' . $size . '" width="' . $size . '" viewBox="0 0 609.72 609.72" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false" style="flex-shrink:0;display:block;">';
+    foreach (self::LOGO_PATHS as $d) {
+      $out .= '<path fill="' . $f . '" d="' . $d . '"/>';
+    }
+    return $out . "</svg>";
+  }
+
+  private const LOGO_PATHS = [
+    "M305.06,379.87c-2.37,0-4.37-1.71-4.94-4.01-1.84-7.32-5.32-15.1-10.49-23.34-6.12-9.9-14.84-19.08-26.18-27.54-9.85-7.45-19.71-12.53-29.55-15.24-2.35-.64-4.05-2.71-4.05-5.13s1.65-4.42,3.94-5.07c9.66-2.76,18.95-7.24,27.91-13.44,10.3-7.16,18.89-15.76,25.79-25.79,6.12-8.93,10.3-17.77,12.59-26.5.59-2.29,2.61-3.97,4.96-3.97s4.43,1.72,5.02,4.04c1.31,5.24,3.37,10.6,6.15,16.08,3.52,6.77,8.01,13.28,13.48,19.53,5.6,6.12,11.85,11.66,18.76,16.61,9.01,6.39,18.18,10.89,27.51,13.48,2.29.63,3.94,2.67,3.94,5.04s-1.7,4.46-4.03,5.1c-5.91,1.62-11.98,4.23-18.23,7.83-7.55,4.43-14.6,9.7-21.11,15.82-6.51,5.99-11.85,12.31-16.02,18.95-5.17,8.26-8.67,16.1-10.49,23.52-.57,2.3-2.57,4.02-4.94,4.02Z",
+    "M134.8,65.81l56.7,56.7c3.11,3.11,7.91,3.73,11.75,1.56,30.68-17.31,65.44-26.52,101.62-26.52,55.37,0,107.44,21.56,146.59,60.72,39.16,39.16,60.72,91.22,60.72,146.59,0,36.18-9.22,70.94-26.52,101.62-2.16,3.84-1.55,8.63,1.56,11.75l56.7,56.7c4.35,4.35,11.61,3.64,15.02-1.48,78.75-118.41,65.93-279.73-38.49-384.15C416.01-15.14,254.69-27.96,136.28,50.79c-5.13,3.41-5.83,10.67-1.48,15.02Z",
+    "M418.22,487.21c-3.11-3.11-7.91-3.73-11.75-1.56-30.68,17.31-65.44,26.52-101.62,26.52-55.37,0-107.44-21.56-146.59-60.72-39.16-39.16-60.72-91.22-60.72-146.59,0-36.18,9.22-70.94,26.52-101.62,2.16-3.84,1.55-8.63-1.56-11.75l-56.7-56.7c-4.35-4.35-11.61-3.64-15.02,1.48C-27.96,254.69-15.14,416.01,89.28,520.43c104.42,104.42,265.74,117.24,384.15,38.49,5.13-3.41,5.83-10.67,1.48-15.02l-56.7-56.7Z",
+  ];
+
+  /**
+   * Core used to live under Settings and Tools. Send old bookmarks and
+   * links to the new admin.php URLs. Runs on admin_menu (priority 1),
+   * which fires before WordPress refuses an unregistered parent/page pair.
+   */
+  public function redirect_legacy_urls(): void
+  {
+    global $pagenow;
+    if (!in_array($pagenow, ["options-general.php", "tools.php"], true) || empty($_GET["page"])) {
+      return;
+    }
+    $page = sanitize_key(wp_unslash((string) $_GET["page"]));
+    if (!in_array($page, self::CORE_PAGES, true)) {
+      return;
+    }
+    $args = [];
+    foreach ($_GET as $k => $v) {
+      if (is_string($v) && $k !== "page") {
+        $args[sanitize_key((string) $k)] = sanitize_text_field(wp_unslash($v));
+      }
+    }
+    if ($page === self::SETTINGS_SLUG && isset($args["tab"])) {
+      $args["section"] = self::resolve_section($args["tab"]);
+      unset($args["tab"]);
+    }
+    wp_safe_redirect(self::page_url($page, $args));
+    exit();
+  }
+
   public function add_admin_menu(): void
   {
-    add_options_page(
-      __("CDG Core Settings", "cdg-core"),
-      __("CDG Core", "cdg-core"),
+    $icon = "data:image/svg+xml;base64," . base64_encode(self::logo_svg(20, "black")); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions
+
+    add_menu_page(
+      __("Core", "cdg-core"),
+      __("Core", "cdg-core"),
       "manage_options",
-      "cdg-core-settings",
-      [$this, "render_settings_page"]
+      self::MENU_SLUG,
+      [$this->overview, "render_page"],
+      $icon,
+      81
+    );
+    add_submenu_page(
+      self::MENU_SLUG,
+      __("Core Overview", "cdg-core"),
+      __("Overview", "cdg-core"),
+      "manage_options",
+      self::MENU_SLUG,
+      [$this->overview, "render_page"],
+      0
+    );
+    add_submenu_page(
+      self::MENU_SLUG,
+      __("Core Settings", "cdg-core"),
+      __("Settings", "cdg-core"),
+      "manage_options",
+      self::SETTINGS_SLUG,
+      [$this, "render_settings_page"],
+      1
     );
   }
 
@@ -77,19 +242,18 @@ class CDG_Core_Admin
    * take the stylesheet alone.
    */
   private const STYLED_HOOKS = [
-    "settings_page_cdg-core-settings",
     "tools_page_cdg-view-doc",
     "admin_page_cdg-doc-category",
-    "tools_page_cdg-redirects",
   ];
 
   public function enqueue_assets(string $hook): void
   {
-    if (!in_array($hook, self::STYLED_HOOKS, true)) {
+    $page = isset($_GET["page"]) ? sanitize_key(wp_unslash((string) $_GET["page"])) : "";
+    if (!in_array($hook, self::STYLED_HOOKS, true) && !in_array($page, self::CORE_PAGES, true)) {
       return;
     }
 
-    $is_settings_page = $hook === "settings_page_cdg-core-settings";
+    $is_settings_page = $page === self::SETTINGS_SLUG;
 
     $css_path = CDG_CORE_DIR . "admin/css/admin-style.css";
     $js_path = CDG_CORE_DIR . "admin/js/admin-script.js";
@@ -135,7 +299,7 @@ class CDG_Core_Admin
       wp_die(__("Permission denied.", "cdg-core"));
     }
 
-    $tab = sanitize_text_field($_POST["cdg_core_tab"] ?? "features");
+    $tab = self::resolve_section((string) ($_POST["cdg_core_tab"] ?? ""));
 
     $settings = $this->sanitize_settings($_POST);
     $this->plugin->update_settings($settings);
@@ -152,15 +316,12 @@ class CDG_Core_Admin
       CDG_Core_Site_Access::purge_page_cache();
     }
 
-    $tabs_needing_flush = ["features", "cleanup"];
+    $tabs_needing_flush = ["dashboard", "content"];
     if (in_array($tab, $tabs_needing_flush, true)) {
       flush_rewrite_rules();
     }
 
-    $redirect_url = add_query_arg(
-      ["tab" => $tab, "settings-updated" => "true"],
-      admin_url("options-general.php?page=cdg-core-settings")
-    );
+    $redirect_url = self::settings_url($tab, ["settings-updated" => "true"]);
 
     wp_safe_redirect($redirect_url);
     exit();
@@ -190,10 +351,7 @@ class CDG_Core_Admin
 
     CDG_Core_Roles::register_roles();
 
-    $redirect_url = add_query_arg(
-      ["tab" => "roles", "roles-rebuilt" => "true"],
-      admin_url("options-general.php?page=cdg-core-settings")
-    );
+    $redirect_url = self::settings_url("roles", ["roles-rebuilt" => "true"]);
 
     wp_safe_redirect($redirect_url);
     exit();
@@ -202,10 +360,28 @@ class CDG_Core_Admin
   private function sanitize_settings(array $input): array
   {
     $s = $this->plugin->get_settings();
-    $tab = sanitize_text_field($input["cdg_core_tab"] ?? "features");
+    $section = self::resolve_section((string) ($input["cdg_core_tab"] ?? ""));
 
-    switch ($tab) {
-      case "features":
+    foreach (self::SECTIONS[$section]["parts"] as $group) {
+      $s = $this->sanitize_group($group, $input, $s);
+    }
+
+    return $s;
+  }
+
+  /**
+   * Sanitize one save group's fields into $s. Checkboxes that are absent
+   * mean "off", so a group must only ever be run when its section's form
+   * was the one submitted.
+   *
+   * @param array<string, mixed> $input
+   * @param array<string, mixed> $s
+   * @return array<string, mixed>
+   */
+  private function sanitize_group(string $group, array $input, array $s): array
+  {
+    switch ($group) {
+      case "cpt_widgets":
         $s["enable_cpt_widgets"] = !empty($input["enable_cpt_widgets"]);
         $s["cpt_module_style"] = sanitize_text_field(
           $input["cpt_module_style"] ?? "informative"
@@ -231,7 +407,7 @@ class CDG_Core_Admin
         );
         break;
 
-      case "cleanup":
+      case "content_types":
         $s["disable_comments"] = !empty($input["disable_comments"]);
         $s["hide_divi_projects"] = !empty($input["hide_divi_projects"]);
         $s["hide_default_posts"] = !empty($input["hide_default_posts"]);
@@ -250,14 +426,18 @@ class CDG_Core_Admin
             (string) ($input["post_rename_icon"] ?? "admin-post")
           )
         );
+        break;
 
+      case "head_cleanup":
         $s["remove_wp_version"] = !empty($input["remove_wp_version"]);
         $s["remove_shortlink"] = !empty($input["remove_shortlink"]);
         $s["remove_adjacent_posts"] = !empty($input["remove_adjacent_posts"]);
         $s["remove_oembed_links"] = !empty($input["remove_oembed_links"]);
         $s["remove_rest_api_link"] = !empty($input["remove_rest_api_link"]);
         $s["disable_emojis"] = !empty($input["disable_emojis"]);
+        break;
 
+      case "dashboard_widgets":
         $s["remove_quick_draft"] = !empty($input["remove_quick_draft"]);
         $s["remove_wp_news"] = !empty($input["remove_wp_news"]);
         $s["remove_php_nag"] = !empty($input["remove_php_nag"]);
@@ -272,7 +452,7 @@ class CDG_Core_Admin
         );
         break;
 
-      case "security":
+      case "hardening":
         $s["disable_xmlrpc"] = !empty($input["disable_xmlrpc"]);
         $s["block_dangerous_uploads"] = !empty(
           $input["block_dangerous_uploads"]
@@ -281,18 +461,12 @@ class CDG_Core_Admin
         $s["disable_code_editor"] = !empty($input["disable_code_editor"]);
         break;
 
-      case "performance":
+      case "speed":
         $s["gutenberg_mode"] = sanitize_text_field(
           $input["gutenberg_mode"] ?? "optimize"
         );
         $s["optimize_search"] = !empty($input["optimize_search"]);
         $s["optimize_archives"] = !empty($input["optimize_archives"]);
-        $s["enable_lazy_loading"] = !empty($input["enable_lazy_loading"]);
-        $s["disabled_image_sizes"] = array_map(
-          "sanitize_text_field",
-          (array) ($input["disabled_image_sizes"] ?? [])
-        );
-        $s["remove_medium_large"] = !empty($input["remove_medium_large"]);
         $s["post_revisions_mode"] = sanitize_text_field(
           $input["post_revisions_mode"] ?? "limited"
         );
@@ -312,12 +486,24 @@ class CDG_Core_Admin
         $s["heartbeat_exception_builder"] = !empty(
           $input["heartbeat_exception_builder"]
         );
+        break;
+
+      case "uploads":
         $s["enable_svg_uploads"] = !empty($input["enable_svg_uploads"]);
         $s["svg_admin_only"] = !empty($input["svg_admin_only"]);
         $s["enable_font_uploads"] = !empty($input["enable_font_uploads"]);
         $s["font_admin_only"] = !empty($input["font_admin_only"]);
         $s["enable_lottie_uploads"] = !empty($input["enable_lottie_uploads"]);
         $s["lottie_admin_only"] = !empty($input["lottie_admin_only"]);
+        break;
+
+      case "images":
+        $s["enable_lazy_loading"] = !empty($input["enable_lazy_loading"]);
+        $s["disabled_image_sizes"] = array_map(
+          "sanitize_text_field",
+          (array) ($input["disabled_image_sizes"] ?? [])
+        );
+        $s["remove_medium_large"] = !empty($input["remove_medium_large"]);
         $s["enable_webp"] = !empty($input["enable_webp"]);
         $mode = sanitize_text_field($input["webp_mode"] ?? "convert");
         $s["webp_mode"] = in_array($mode, ["convert", "compress", "both"], true)
@@ -559,7 +745,7 @@ class CDG_Core_Admin
         $s["code_snippets"] = $snippets;
         break;
 
-      case "admin":
+      case "login":
         $s["login_logo_id"] = absint($input["login_logo_id"] ?? 0);
         $s["enable_custom_login"] = !empty($input["enable_custom_login"]);
         $s["login_generic_errors"] = !empty($input["login_generic_errors"]);
@@ -570,12 +756,13 @@ class CDG_Core_Admin
         $s["login_hide_language_switcher"] = !empty(
           $input["login_hide_language_switcher"]
         );
+        break;
 
+      case "branding":
         $s["enable_admin_branding"] = !empty($input["enable_admin_branding"]);
         $s["admin_footer_text"] = wp_kses_post(
           wp_unslash((string) ($input["admin_footer_text"] ?? ""))
         );
-        $s["hide_admin_notices"] = !empty($input["hide_admin_notices"]);
         $s["custom_admin_css"] = wp_strip_all_tags(
           wp_unslash((string) ($input["custom_admin_css"] ?? ""))
         );
@@ -596,6 +783,10 @@ class CDG_Core_Admin
           ? $hex
           : "#ffffff";
         break;
+
+      case "notices":
+        $s["hide_admin_notices"] = !empty($input["hide_admin_notices"]);
+        break;
     }
 
     return $s;
@@ -612,136 +803,157 @@ class CDG_Core_Admin
     }
 
     $settings = $this->plugin->get_settings();
-    $active_tab = sanitize_text_field($_GET["tab"] ?? "features");
+    $section = self::resolve_section(
+      (string) ($_GET["section"] ?? ($_GET["tab"] ?? "site_access"))
+    );
     $saved =
       isset($_GET["settings-updated"]) && $_GET["settings-updated"] === "true";
     $roles_rebuilt =
       isset($_GET["roles-rebuilt"]) && $_GET["roles-rebuilt"] === "true";
+    $has_form = $section !== "guide";
 
-    $tabs = [
-      "features" => "Features",
-      "documentation" => "Documentation",
-      "cleanup" => "WP Cleanup",
-      "security" => "Security",
-      "site_access" => "Site Access",
-      "performance" => "Performance",
-      "admin" => "Admin",
-      "roles" => "Roles",
-      "sidebar" => "Sidebar",
-      "columns" => "Admin Columns",
-      "snippets" => "Code Snippets",
-      "guide" => "Guide",
-    ];
+    $search = '<div class="cdg-settings-search" data-index-url="' .
+      esc_url(admin_url("admin-ajax.php?action=cdg_core_settings_index&nonce=" . wp_create_nonce("cdg_core_settings_index"))) . '">' .
+      '<label class="cdg-search-input"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>' .
+      '<input type="search" placeholder="' . esc_attr__("Search all settings", "cdg-core") . '" aria-label="' . esc_attr__("Search all settings", "cdg-core") . '" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="cdg-search-results"></label>' .
+      '<div class="cdg-search-results" id="cdg-search-results" role="listbox" hidden></div></div>';
     ?>
-    <div class="wrap cdg-v2" data-tab="<?php echo esc_attr($active_tab); ?>">
+    <div class="wrap cdg-v2" data-tab="<?php echo esc_attr($section); ?>">
 
-      <div class="cdg-page-header">
-        <div class="cdg-page-title">
-          <svg height="30" width="30" viewBox="0 0 609.72 609.72" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false" style="flex-shrink:0;display:block;"><path fill="#f34f27" d="M305.06,379.87c-2.37,0-4.37-1.71-4.94-4.01-1.84-7.32-5.32-15.1-10.49-23.34-6.12-9.9-14.84-19.08-26.18-27.54-9.85-7.45-19.71-12.53-29.55-15.24-2.35-.64-4.05-2.71-4.05-5.13s1.65-4.42,3.94-5.07c9.66-2.76,18.95-7.24,27.91-13.44,10.3-7.16,18.89-15.76,25.79-25.79,6.12-8.93,10.3-17.77,12.59-26.5.59-2.29,2.61-3.97,4.96-3.97s4.43,1.72,5.02,4.04c1.31,5.24,3.37,10.6,6.15,16.08,3.52,6.77,8.01,13.28,13.48,19.53,5.6,6.12,11.85,11.66,18.76,16.61,9.01,6.39,18.18,10.89,27.51,13.48,2.29.63,3.94,2.67,3.94,5.04s-1.7,4.46-4.03,5.1c-5.91,1.62-11.98,4.23-18.23,7.83-7.55,4.43-14.6,9.7-21.11,15.82-6.51,5.99-11.85,12.31-16.02,18.95-5.17,8.26-8.67,16.1-10.49,23.52-.57,2.3-2.57,4.02-4.94,4.02Z"/><path fill="#f34f27" d="M134.8,65.81l56.7,56.7c3.11,3.11,7.91,3.73,11.75,1.56,30.68-17.31,65.44-26.52,101.62-26.52,55.37,0,107.44,21.56,146.59,60.72,39.16,39.16,60.72,91.22,60.72,146.59,0,36.18-9.22,70.94-26.52,101.62-2.16,3.84-1.55,8.63,1.56,11.75l56.7,56.7c4.35,4.35,11.61,3.64,15.02-1.48,78.75-118.41,65.93-279.73-38.49-384.15C416.01-15.14,254.69-27.96,136.28,50.79c-5.13,3.41-5.83,10.67-1.48,15.02Z"/><path fill="#f34f27" d="M418.22,487.21c-3.11-3.11-7.91-3.73-11.75-1.56-30.68,17.31-65.44,26.52-101.62,26.52-55.37,0-107.44-21.56-146.59-60.72-39.16-39.16-60.72-91.22-60.72-146.59,0-36.18,9.22-70.94,26.52-101.62,2.16-3.84,1.55-8.63-1.56-11.75l-56.7-56.7c-4.35-4.35-11.61-3.64-15.02,1.48C-27.96,254.69-15.14,416.01,89.28,520.43c104.42,104.42,265.74,117.24,384.15,38.49,5.13-3.41,5.83-10.67,1.48-15.02l-56.7-56.7Z"/></svg>
-          <h1><?php esc_html_e("Core", "cdg-core"); ?></h1>
-          <span class="cdg-badge">v<?php echo esc_html(
-            CDG_CORE_VERSION
-          ); ?></span>
+      <?php self::page_header(__("Core settings", "cdg-core"), $search, "v" . CDG_CORE_VERSION); ?>
+
+      <?php if ($roles_rebuilt): ?>
+        <div class="cdg-success-notice" style="margin-bottom:16px">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>
+          <?php esc_html_e("Roles rebuilt from the current Administrator/Editor capabilities.", "cdg-core"); ?>
         </div>
-        <?php if ($saved): ?>
-          <div class="cdg-success-notice">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M20 6L9 17l-5-5"/></svg>
-            <?php esc_html_e("Settings saved.", "cdg-core"); ?>
-          </div>
-        <?php endif; ?>
-        <?php if ($roles_rebuilt): ?>
-          <div class="cdg-success-notice">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M20 6L9 17l-5-5"/></svg>
-            <?php esc_html_e("Roles rebuilt from the current Administrator/Editor capabilities.", "cdg-core"); ?>
-          </div>
-        <?php endif; ?>
-      </div>
+      <?php endif; ?>
 
-      <form method="post" action="<?php echo esc_url(
-        admin_url("options-general.php?page=cdg-core-settings")
-      ); ?>">
+      <form method="post" action="<?php echo esc_url(self::settings_url($section)); ?>" id="cdg-settings-form">
         <?php wp_nonce_field("cdg_core_settings", "cdg_core_nonce"); ?>
-        <input type="hidden" name="cdg_core_tab" value="<?php echo esc_attr(
-          $active_tab
-        ); ?>">
+        <input type="hidden" name="cdg_core_tab" value="<?php echo esc_attr($section); ?>">
 
         <div class="cdg-body-layout">
 
-          <!-- Sidebar nav -->
-          <nav class="cdg-sidebar">
-            <div class="cdg-sidebar-label"><?php esc_html_e(
-              "Settings",
-              "cdg-core"
-            ); ?></div>
-            <?php foreach ($tabs as $id => $label): ?>
-              <a href="<?php echo esc_url(
-                add_query_arg(
-                  "tab",
-                  $id,
-                  admin_url("options-general.php?page=cdg-core-settings")
-                )
-              ); ?>"
-                 class="cdg-nav-item<?php echo $active_tab === $id
-                   ? " cdg-active"
-                   : ""; ?>">
-                <?php echo $this->nav_icon($id);
-              // phpcs:ignore WordPress.Security.EscapeOutput
-              ?>
-                <?php echo esc_html($label); ?>
+          <nav class="cdg-sidebar" aria-label="<?php esc_attr_e("Core settings sections", "cdg-core"); ?>">
+            <label class="cdg-section-select">
+              <span><?php esc_html_e("Section", "cdg-core"); ?></span>
+              <select class="cdg-select" data-section-select>
+                <?php foreach (self::SECTIONS as $id => $def): ?>
+                  <option value="<?php echo esc_url(self::settings_url($id)); ?>" <?php selected($section, $id); ?>>
+                    <?php echo esc_html(($def["group"] !== "" ? $def["group"] . " › " : "") . $def["label"]); ?>
+                  </option>
+                <?php endforeach; ?>
+              </select>
+            </label>
+
+            <div class="cdg-nav-group">
+              <div class="cdg-sidebar-label"><?php esc_html_e("Site", "cdg-core"); ?></div>
+              <a class="cdg-nav-item" href="<?php echo esc_url(self::page_url(self::MENU_SLUG)); ?>">
+                <?php echo $this->nav_icon("overview"); // phpcs:ignore WordPress.Security.EscapeOutput ?>
+                <?php esc_html_e("Overview", "cdg-core"); ?>
+              </a>
+            <?php
+            $current_group = "Site";
+            foreach (self::SECTIONS as $id => $def):
+              if ($def["group"] === "") {
+                continue;
+              }
+              if ($def["group"] !== $current_group):
+                $current_group = $def["group"]; ?>
+            </div>
+            <div class="cdg-nav-group">
+              <div class="cdg-sidebar-label"><?php echo esc_html($def["group"]); ?></div>
+              <?php endif; ?>
+              <a href="<?php echo esc_url(self::settings_url($id)); ?>"
+                 class="cdg-nav-item<?php echo $section === $id ? " cdg-active" : ""; ?>"
+                 <?php echo $section === $id ? 'aria-current="page"' : ""; ?>>
+                <?php echo $this->nav_icon($id); // phpcs:ignore WordPress.Security.EscapeOutput ?>
+                <?php echo esc_html($def["label"]); ?>
               </a>
             <?php endforeach; ?>
-            <div class="cdg-sidebar-save">
-              <button type="submit" name="cdg_core_save_settings" class="cdg-btn cdg-btn-primary cdg-btn-full">
-                <?php esc_html_e("Save Changes", "cdg-core"); ?>
-              </button>
             </div>
+
+            <a href="<?php echo esc_url(self::settings_url("guide")); ?>"
+               class="cdg-nav-help<?php echo $section === "guide" ? " cdg-active" : ""; ?>"
+               <?php echo $section === "guide" ? 'aria-current="page"' : ""; ?>>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/></svg>
+              <?php esc_html_e("Guide & help", "cdg-core"); ?>
+            </a>
           </nav>
 
-          <!-- Tab content -->
           <main class="cdg-content">
-            <?php $this->render_tab($active_tab, $settings); ?>
+            <div class="cdg-section-head">
+              <h2><?php echo esc_html(self::SECTIONS[$section]["label"]); ?></h2>
+            </div>
+            <?php $this->render_section($section, $settings); ?>
           </main>
 
         </div>
 
+        <?php if ($has_form): ?>
+        <div class="cdg-savebar" data-state="<?php echo $saved ? "saved" : "clean"; ?>" aria-live="polite">
+          <span class="cdg-savebar-status">
+            <span class="cdg-savebar-dirty"><span class="cdg-savebar-dot" aria-hidden="true"></span><span data-savebar-text><?php esc_html_e("Unsaved changes", "cdg-core"); ?></span></span>
+            <span class="cdg-savebar-saved"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><?php esc_html_e("Settings saved", "cdg-core"); ?></span>
+          </span>
+          <button type="button" class="cdg-btn cdg-btn-secondary" data-savebar-discard><?php esc_html_e("Discard", "cdg-core"); ?></button>
+          <button type="submit" name="cdg_core_save_settings" value="1" class="cdg-btn cdg-btn-primary"><?php esc_html_e("Save changes", "cdg-core"); ?></button>
+        </div>
+        <?php endif; ?>
 
       </form>
     </div>
     <?php
   }
 
-  private function render_tab(string $tab, array $s): void
+  /**
+   * Render one settings section. Sections reuse the original tab
+   * renderers, asking each for only the cards that belong here.
+   *
+   * @param array<string, mixed> $s
+   */
+  private function render_section(string $section, array $s): void
   {
-    switch ($tab) {
-      case "features":
-        $this->tab_features($s);
+    switch ($section) {
+      case "site_access":
+        $this->tab_site_access($s);
+        break;
+      case "content":
+        $this->tab_cleanup($s, ["comments", "projects", "posts", "post_rename"]);
         break;
       case "documentation":
         $this->tab_documentation($s);
         break;
-      case "cleanup":
-        $this->tab_cleanup($s);
+      case "speed":
+        $this->tab_performance($s, ["gutenberg", "query", "revisions", "dbcleanup", "heartbeat"]);
+        $this->tab_cleanup($s, ["head"]);
+        break;
+      case "media":
+        $this->tab_performance($s, ["images", "webp"]);
         break;
       case "security":
         $this->tab_security($s);
-        break;
-      case "site_access":
-        $this->tab_site_access($s);
-        break;
-      case "performance":
-        $this->tab_performance($s);
-        break;
-      case "admin":
-        $this->tab_admin($s);
+        $this->tab_performance($s, ["uploads"]);
         break;
       case "roles":
         $this->tab_roles($s);
+        break;
+      case "branding":
+        $this->tab_admin($s, ["login", "branding", "theme_color", "admin_css"]);
+        break;
+      case "dashboard":
+        $this->tab_features($s);
+        $this->tab_cleanup($s, ["dash_widgets"]);
         break;
       case "sidebar":
         $this->tab_sidebar($s);
         break;
       case "columns":
         $this->tab_columns($s);
+        break;
+      case "notices":
+        $this->tab_admin($s, ["notices"]);
         break;
       case "snippets":
         $this->tab_snippets($s);
@@ -752,9 +964,78 @@ class CDG_Core_Admin
     }
   }
 
+  /**
+   * AJAX: a search index of every settings section — card titles and
+   * setting labels, each with the section and card it lives in. Built by
+   * rendering each section into a buffer, so it can never drift from the
+   * real screens. Cached per version.
+   */
+  public function ajax_settings_index(): void
+  {
+    check_ajax_referer("cdg_core_settings_index", "nonce");
+    if (!current_user_can("manage_options")) {
+      wp_send_json_error("permission_denied", 403);
+    }
+
+    $key = "cdg_core_settings_index_" . CDG_CORE_VERSION;
+    $index = get_transient($key);
+    if (!is_array($index)) {
+      $index = [];
+      $s = $this->plugin->get_settings();
+      foreach (self::SECTIONS as $id => $def) {
+        if ($id === "guide") {
+          continue;
+        }
+        ob_start();
+        $this->render_section($id, $s);
+        $html = (string) ob_get_clean();
+
+        preg_match_all(
+          '#<div id="(cdg-card-[^"]+)" class="cdg-card|<div class="cdg-card-title">(.*?)</div>|class="cdg-setting-label"[^>]*>(.*?)</(?:label|div)>#s',
+          $html,
+          $m,
+          PREG_SET_ORDER
+        );
+        $card_id = "";
+        $card_title = "";
+        foreach ($m as $hit) {
+          if (!empty($hit[1])) {
+            $card_id = $hit[1];
+            continue;
+          }
+          $text = trim(html_entity_decode(wp_strip_all_tags($hit[3] ?? $hit[2] ?? ""), ENT_QUOTES));
+          if (!empty($hit[2])) {
+            $card_title = trim(html_entity_decode(wp_strip_all_tags($hit[2]), ENT_QUOTES));
+            $text = $card_title;
+          }
+          if ($text === "") {
+            continue;
+          }
+          $index[] = [
+            "label"   => $text,
+            "card"    => !empty($hit[2]) ? "" : $card_title,
+            "section" => ($def["group"] !== "" ? $def["group"] . " › " : "") . $def["label"],
+            "url"     => self::settings_url($id) . ($card_id !== "" ? "#" . $card_id : ""),
+          ];
+        }
+      }
+      set_transient($key, $index, DAY_IN_SECONDS);
+    }
+
+    wp_send_json_success($index);
+  }
+
   /* ═══════════════════════════════════════════════════════════
    * HELPERS
    * ═══════════════════════════════════════════════════════════ */
+
+  /**
+   * @param string[] $only
+   */
+  private function want(array $only, string $key): bool
+  {
+    return $only === [] || in_array($key, $only, true);
+  }
 
   /**
    * @param string $extra_class  Additional classes on the card wrapper (e.g. 'cdg-card-warn')
@@ -770,7 +1051,8 @@ class CDG_Core_Admin
     string $badge = ""
   ): void {
     $classes = "cdg-card" . ($extra_class !== "" ? " " . $extra_class : "");
-    echo '<div class="' . esc_attr($classes) . '">';
+    $card_id = "cdg-card-" . sanitize_title(wp_strip_all_tags($title));
+    echo '<div id="' . esc_attr($card_id) . '" class="' . esc_attr($classes) . '">';
     echo '<div class="cdg-card-header">';
     echo '<div class="cdg-card-title-row">';
     echo '<div class="cdg-card-title-wrap">';
@@ -815,11 +1097,28 @@ class CDG_Core_Admin
 
     $id_attr = $id !== "" ? ' id="' . esc_attr($id) . '"' : "";
 
+    // A row whose control is a single switch: tie the label and hint to
+    // the input so screen readers announce "Label, switch, on" and a click
+    // on the label toggles it.
+    static $n = 0;
+    $uid = "cdg-f" . (++$n);
+    $is_switch = substr_count($control, 'class="cdg-switch"') === 1;
+    if ($is_switch) {
+      $control = preg_replace(
+        '/<input type="checkbox"/',
+        '<input type="checkbox" id="' . $uid . '"' . ($hint !== "" ? ' aria-describedby="' . $uid . '-h"' : ""),
+        $control,
+        1
+      );
+    }
+
     echo '<div class="' . esc_attr($classes) . '"' . $id_attr . ">";
     echo '<div class="cdg-setting-info">';
-    echo '<div class="cdg-setting-label">' . esc_html($label) . "</div>";
+    echo $is_switch
+      ? '<label class="cdg-setting-label" for="' . $uid . '">' . esc_html($label) . "</label>"
+      : '<div class="cdg-setting-label">' . esc_html($label) . "</div>";
     if ($hint !== "") {
-      echo '<div class="cdg-setting-hint">' . wp_kses_post($hint) . "</div>";
+      echo '<div class="cdg-setting-hint" id="' . $uid . '-h">' . wp_kses_post($hint) . "</div>";
     }
     echo "</div>";
     echo '<div class="cdg-setting-control">' . $control . "</div>"; // phpcs:ignore WordPress.Security.EscapeOutput
@@ -829,7 +1128,7 @@ class CDG_Core_Admin
   private function sw(string $name, bool $checked): string
   {
     return '<label class="cdg-switch">' .
-      '<input type="checkbox" name="' .
+      '<input type="checkbox" role="switch" name="' .
       esc_attr($name) .
       '" value="1"' .
       ($checked ? " checked" : "") .
@@ -915,7 +1214,7 @@ class CDG_Core_Admin
 
       <div class="cdg-notice cdg-notice-info">
         <?php echo $info; // phpcs:ignore WordPress.Security.EscapeOutput ?>
-        <span>These tools act on images already in your Media Library and use your <strong>saved</strong> settings &mdash; click Save Changes first if you just edited them.</span>
+        <span>These tools act on images already in your Media Library and use your <strong>saved</strong> settings &mdash; save your changes first if you just edited them.</span>
       </div>
 
       <div id="cdg-webp-unsupported" class="cdg-notice cdg-notice-warn" hidden>
@@ -923,8 +1222,10 @@ class CDG_Core_Admin
         <span>This server can&#8217;t write WebP files (neither Imagick with WebP nor GD <code>imagewebp()</code> is available). Conversion will not work here.</span>
       </div>
 
-      <div class="cdg-webp-block">
-        <div class="cdg-webp-title">1. Optimize existing images</div>
+      <ol class="cdg-stepper">
+      <li class="cdg-webp-block cdg-step" data-step="convert">
+        <span class="cdg-step-num" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+        <div class="cdg-webp-title">Optimize existing images <span class="cdg-step-state" data-step-state></span></div>
         <p class="cdg-webp-desc" id="cdg-webp-summary">Loading&hellip;</p>
         <div class="cdg-webp-actions">
           <button type="button" class="cdg-btn cdg-btn-secondary" data-act="bulk" id="cdg-webp-bulk-btn">Convert existing images</button>
@@ -933,21 +1234,24 @@ class CDG_Core_Admin
         </div>
         <div class="cdg-progress" data-progress="bulk" hidden><div class="cdg-progress-bar"></div></div>
         <div class="cdg-webp-msg" data-msg="bulk" aria-live="polite"></div>
-      </div>
+        <div class="cdg-webp-review" data-review="bulk" hidden></div>
+      </li>
 
-      <div class="cdg-webp-block">
-        <div class="cdg-webp-title">2. Back up originals</div>
+      <li class="cdg-webp-block cdg-step" data-step="backup">
+        <span class="cdg-step-num" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+        <div class="cdg-webp-title">Back up originals <span class="cdg-step-state" data-step-state></span></div>
         <p class="cdg-webp-desc">Saves a zip of every JPG and PNG in your uploads folder. Required before you replace originals or compress existing images. It must be under 24 hours old and newer than your latest upload, so make a new one if you add images.</p>
         <div class="cdg-webp-actions">
           <button type="button" class="cdg-btn cdg-btn-secondary" data-act="backup">Create backup</button>
         </div>
         <div class="cdg-progress" data-progress="backup" hidden><div class="cdg-progress-bar"></div></div>
         <div class="cdg-webp-msg" data-msg="backup" aria-live="polite"></div>
-      </div>
+      </li>
 
-      <div class="cdg-webp-block cdg-webp-block-danger" id="cdg-webp-replace-block">
-        <div class="cdg-webp-title">3. Replace originals with WebP <span class="cdg-webp-tag">Permanent</span></div>
-        <p class="cdg-webp-desc">Rewrites image links in every post, page, template and block, switches each image in the Media Library to its WebP version, and <strong>deletes the original JPG/PNG files</strong>. Run step 1 and step 2 first. You can undo it with Restore for as long as the backup exists.</p>
+      <li class="cdg-webp-block cdg-webp-block-danger cdg-step" data-step="replace" id="cdg-webp-replace-block">
+        <span class="cdg-step-num" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+        <div class="cdg-webp-title">Replace originals with WebP <span class="cdg-webp-tag">Permanent</span> <span class="cdg-step-state" data-step-state></span></div>
+        <p class="cdg-webp-desc">Rewrites image links in every post, page, template and block, switches each image in the Media Library to its WebP version, and <strong>deletes the original JPG/PNG files</strong>. Optimize your images and make a backup first. You can undo it with Restore for as long as the backup exists.</p>
         <div class="cdg-webp-actions">
           <button type="button" class="cdg-btn cdg-btn-warn" data-act="replace">Replace originals</button>
           <button type="button" class="cdg-btn cdg-btn-ghost" data-act="preview-replace" title="Counts what this step would change. Changes nothing.">Preview (dry run)</button>
@@ -955,18 +1259,21 @@ class CDG_Core_Admin
         </div>
         <div class="cdg-progress" data-progress="replace" hidden><div class="cdg-progress-bar"></div></div>
         <div class="cdg-webp-msg" data-msg="replace" aria-live="polite"></div>
-      </div>
+        <div class="cdg-webp-review" data-review="replace" hidden></div>
+      </li>
 
-      <div class="cdg-webp-block">
-        <div class="cdg-webp-title">4. Free up space <span class="cdg-webp-tag cdg-webp-tag-soft">Optional</span></div>
-        <p class="cdg-webp-desc">When WordPress shrinks or rotates a very large upload, it keeps the untouched original next to the resized copy. Nothing on your site normally uses those leftover originals. This deletes the ones that are safe to remove. Any original that a page, layout, setting or saved revision still links to is kept. They&#8217;re included in your backup, so Restore brings them back. Needs a current backup (step 2).</p>
+      <li class="cdg-webp-block cdg-step" data-step="cleanup">
+        <span class="cdg-step-num" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span>
+        <div class="cdg-webp-title">Free up space <span class="cdg-webp-tag cdg-webp-tag-soft">Optional</span> <span class="cdg-step-state" data-step-state></span></div>
+        <p class="cdg-webp-desc">When WordPress shrinks or rotates a very large upload, it keeps the untouched original next to the resized copy. Nothing on your site normally uses those leftover originals. This deletes the ones that are safe to remove. Any original that a page, layout, setting or saved revision still links to is kept. They&#8217;re included in your backup, so Restore brings them back. Needs a current backup.</p>
         <div class="cdg-webp-actions">
           <button type="button" class="cdg-btn cdg-btn-secondary" data-act="cleanup">Delete leftover originals</button>
           <button type="button" class="cdg-btn cdg-btn-ghost" data-act="preview-cleanup" title="Counts what this step would delete. Changes nothing.">Preview (dry run)</button>
         </div>
         <div class="cdg-progress" data-progress="cleanup" hidden><div class="cdg-progress-bar"></div></div>
         <div class="cdg-webp-msg" data-msg="cleanup" aria-live="polite"></div>
-      </div>
+      </li>
+      </ol>
     </div>
     <?php
   }
@@ -1011,7 +1318,19 @@ class CDG_Core_Admin
         '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>',
     ];
 
-    return $icons[$tab] ?? "";
+    $alias = [
+      "content" => "cleanup",
+      "speed" => "performance",
+      "branding" => "admin",
+      "dashboard" => "features",
+    ];
+    $extra = [
+      "overview" => '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>',
+      "media" => '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>',
+      "notices" => '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>',
+    ];
+    $svg = $extra[$tab] ?? ($icons[$alias[$tab] ?? $tab] ?? "");
+    return $svg === "" ? "" : str_replace("<svg ", '<svg aria-hidden="true" focusable="false" ', $svg);
   }
 
   /* ═══════════════════════════════════════════════════════════
@@ -1115,7 +1434,7 @@ class CDG_Core_Admin
     // the submitted tab.
     $this->card(
       "Documentation System",
-      "Internal documentation post type with categorized dashboard widgets.",
+      "How-to articles for the people who edit this site, shown in a Site guide widget on the Dashboard.",
       function () use ($s) {
         $this->row(
           "Enable Documentation",
@@ -1129,8 +1448,8 @@ class CDG_Core_Admin
           '">';
 
         $this->row(
-          "Show Dashboard Widgets",
-          "Display documentation articles on the WordPress dashboard.",
+          "Show Site Guide Widget",
+          "Adds one Site guide widget to the Dashboard with search, categories and recently updated articles. Hidden from editors until an article is published.",
           $this->sw(
             "show_documentation_widgets",
             $s["show_documentation_widgets"]
@@ -1145,10 +1464,10 @@ class CDG_Core_Admin
             "documentation_module_style",
             [
               "informative" => [
-                "Informative",
-                "One widget per documentation category",
+                "Full",
+                "Search, category filters, a Start here article and recent articles",
               ],
-              "minimal" => ["Minimal", "Single consolidated widget"],
+              "minimal" => ["Compact", "Search and a tile for each category"],
             ],
             $s["documentation_module_style"]
           ),
@@ -1156,8 +1475,8 @@ class CDG_Core_Admin
         );
 
         $this->row(
-          "Docs Per Widget",
-          "Maximum articles shown per dashboard widget (1–20).",
+          "Articles in the List",
+          "How many recently updated articles the Full widget lists before you search or pick a category (1–20).",
           '<input type="number" name="documentation_widget_limit" value="' .
             esc_attr($s["documentation_widget_limit"]) .
             '" min="1" max="20" class="cdg-input cdg-input-sm">',
@@ -1380,192 +1699,207 @@ class CDG_Core_Admin
    * TAB: CLEANUP
    * ═══════════════════════════════════════════════════════════ */
 
-  private function tab_cleanup(array $s): void
+  /**
+   * @param string[] $only Card keys to render; empty renders all.
+   */
+  private function tab_cleanup(array $s, array $only = []): void
   {
-    $this->card(
-      "WordPress Comments",
-      "Completely disable the WordPress commenting system site-wide.",
-      function () use ($s) {
-        $this->row(
-          "Disable Comments",
-          "Removes all comment functionality: hides the Comments menu, disables Discussion settings, and blocks comment-related admin pages.",
-          $this->sw("disable_comments", $s["disable_comments"])
-        );
-      }
-    );
+    if ($this->want($only, "comments")) {
+      $this->card(
+        "WordPress Comments",
+        "Completely disable the WordPress commenting system site-wide.",
+        function () use ($s) {
+          $this->row(
+            "Disable Comments",
+            "Removes all comment functionality: hides the Comments menu, disables Discussion settings, and blocks comment-related admin pages.",
+            $this->sw("disable_comments", $s["disable_comments"])
+          );
+        }
+      );
+    }
 
-    $this->card(
-      "Divi Projects",
-      "Control Divi&#8217;s built-in Projects post type.",
-      function () use ($s) {
-        $this->row(
-          "Hide Divi Projects",
-          "Unregisters the Divi Projects post type and its Project Categories / Tags taxonomies.",
-          $this->sw("hide_divi_projects", $s["hide_divi_projects"])
-        );
-      }
-    );
+    if ($this->want($only, "projects")) {
+      $this->card(
+        "Divi Projects",
+        "Control Divi&#8217;s built-in Projects post type.",
+        function () use ($s) {
+          $this->row(
+            "Hide Divi Projects",
+            "Unregisters the Divi Projects post type and its Project Categories / Tags taxonomies.",
+            $this->sw("hide_divi_projects", $s["hide_divi_projects"])
+          );
+        }
+      );
+    }
 
-    $this->card(
-      "WordPress Posts",
-      "Control the built-in Post type for sites that don&#8217;t use a blog.",
-      function () use ($s) {
-        $this->row(
-          "Hide Posts",
-          "Removes Posts, Categories, and Tags from wp-admin and returns a 404 for post pages and their archives. Existing posts are kept and come back if you turn this off. Overrides Rename &#8220;Posts&#8221; below.",
-          $this->sw("hide_default_posts", $s["hide_default_posts"])
-        );
-      }
-    );
+    if ($this->want($only, "posts")) {
+      $this->card(
+        "WordPress Posts",
+        "Control the built-in Post type for sites that don&#8217;t use a blog.",
+        function () use ($s) {
+          $this->row(
+            "Hide Posts",
+            "Removes Posts, Categories, and Tags from wp-admin and returns a 404 for post pages and their archives. Existing posts are kept and come back if you turn this off. Overrides Rename &#8220;Posts&#8221; below.",
+            $this->sw("hide_default_posts", $s["hide_default_posts"])
+          );
+        }
+      );
+    }
 
-    $this->card(
-      'Rename &#8220;Posts&#8221;',
-      "Rebrand the built-in Post type across wp-admin &#8212; labels, sidebar menu, and icon. Doesn&#8217;t touch the URL, slug, or permalinks.",
-      function () use ($s) {
-        $this->row(
-          "Enable Post Rename",
-          "Applies the labels and icon below everywhere WordPress shows &#8220;Post&#8221; / &#8220;Posts&#8221; in wp-admin.",
-          $this->sw("enable_post_rename", $s["enable_post_rename"])
-        );
+    if ($this->want($only, "post_rename")) {
+      $this->card(
+        'Rename &#8220;Posts&#8221;',
+        "Rebrand the built-in Post type across wp-admin &#8212; labels, sidebar menu, and icon. Doesn&#8217;t touch the URL, slug, or permalinks.",
+        function () use ($s) {
+          $this->row(
+            "Enable Post Rename",
+            "Applies the labels and icon below everywhere WordPress shows &#8220;Post&#8221; / &#8220;Posts&#8221; in wp-admin.",
+            $this->sw("enable_post_rename", $s["enable_post_rename"])
+          );
 
-        $sub_class = !$s["enable_post_rename"] ? "cdg-disabled" : "";
-        echo '<div id="cdg-post-rename-sub-settings" class="' .
-          esc_attr($sub_class) .
-          '">';
+          $sub_class = !$s["enable_post_rename"] ? "cdg-disabled" : "";
+          echo '<div id="cdg-post-rename-sub-settings" class="' .
+            esc_attr($sub_class) .
+            '">';
 
-        $this->row(
-          "Singular Label",
-          'e.g. &#8220;Article&#8221; &#8212; used for &#8220;Add New Article,&#8221; &#8220;Edit Article,&#8221; and similar.',
-          '<input type="text" name="post_rename_singular" value="' .
-            esc_attr($s["post_rename_singular"]) .
-            '" placeholder="Post" class="cdg-input">',
-          true
-        );
+          $this->row(
+            "Singular Label",
+            'e.g. &#8220;Article&#8221; &#8212; used for &#8220;Add New Article,&#8221; &#8220;Edit Article,&#8221; and similar.',
+            '<input type="text" name="post_rename_singular" value="' .
+              esc_attr($s["post_rename_singular"]) .
+              '" placeholder="Post" class="cdg-input">',
+            true
+          );
 
-        $this->row(
-          "Plural Label",
-          'e.g. &#8220;Articles&#8221; &#8212; used for the sidebar menu, &#8220;All Articles,&#8221; and similar.',
-          '<input type="text" name="post_rename_plural" value="' .
-            esc_attr($s["post_rename_plural"]) .
-            '" placeholder="Posts" class="cdg-input">',
-          true
-        );
+          $this->row(
+            "Plural Label",
+            'e.g. &#8220;Articles&#8221; &#8212; used for the sidebar menu, &#8220;All Articles,&#8221; and similar.',
+            '<input type="text" name="post_rename_plural" value="' .
+              esc_attr($s["post_rename_plural"]) .
+              '" placeholder="Posts" class="cdg-input">',
+            true
+          );
 
-        $icon = preg_replace(
-          "/^dashicons-/",
-          "",
-          (string) ($s["post_rename_icon"] ?: "admin-post")
-        );
-        $icon_picker =
-          '<div class="cdg-icon-field">' .
-          '<button type="button" class="cdg-icon-picker-btn" title="' .
-          esc_attr__("Choose icon", "cdg-core") .
-          '"><span class="dashicons dashicons-' .
-          esc_attr($icon) .
-          '" data-icon="' .
-          esc_attr($icon) .
-          '"></span></button>' .
-          '<input type="hidden" name="post_rename_icon" class="cdg-icon-value" value="' .
-          esc_attr($icon) .
-          '"></div>';
+          $icon = preg_replace(
+            "/^dashicons-/",
+            "",
+            (string) ($s["post_rename_icon"] ?: "admin-post")
+          );
+          $icon_picker =
+            '<div class="cdg-icon-field">' .
+            '<button type="button" class="cdg-icon-picker-btn" title="' .
+            esc_attr__("Choose icon", "cdg-core") .
+            '"><span class="dashicons dashicons-' .
+            esc_attr($icon) .
+            '" data-icon="' .
+            esc_attr($icon) .
+            '"></span></button>' .
+            '<input type="hidden" name="post_rename_icon" class="cdg-icon-value" value="' .
+            esc_attr($icon) .
+            '"></div>';
 
-        $this->row(
-          "Menu Icon",
-          "Replaces the default icon in the sidebar.",
-          $icon_picker,
-          true
-        );
+          $this->row(
+            "Menu Icon",
+            "Replaces the default icon in the sidebar.",
+            $icon_picker,
+            true
+          );
 
-        echo "</div>";
-      }
-    );
+          echo "</div>";
+        }
+      );
+    }
 
     // Head cleanup
-    $this->card(
-      "WordPress Head Cleanup",
-      "Remove unnecessary tags and scripts from the <code>&lt;head&gt;</code> for cleaner output and reduced fingerprinting.",
-      function () use ($s) {
-        $items = [
-          "remove_wp_version" => "WordPress version",
-          "remove_shortlink" => "Shortlink",
-          "remove_adjacent_posts" => "Adjacent posts",
-          "remove_oembed_links" => "oEmbed links",
-          "remove_rest_api_link" => "REST API link",
-          "disable_emojis" => "WordPress emojis",
-        ];
+    if ($this->want($only, "head")) {
+      $this->card(
+        "WordPress Head Cleanup",
+        "Remove unnecessary tags and scripts from the <code>&lt;head&gt;</code> for cleaner output and reduced fingerprinting.",
+        function () use ($s) {
+          $items = [
+            "remove_wp_version" => "WordPress version",
+            "remove_shortlink" => "Shortlink",
+            "remove_adjacent_posts" => "Adjacent posts",
+            "remove_oembed_links" => "oEmbed links",
+            "remove_rest_api_link" => "REST API link",
+            "disable_emojis" => "WordPress emojis",
+          ];
 
-        echo '<div class="cdg-check-grid">';
-        foreach ($items as $key => $label) {
-          echo $this->check_item($key, (bool) $s[$key], $label); // phpcs:ignore WordPress.Security.EscapeOutput
-        }
-        echo "</div>";
-      }
-    );
-
-    // Dashboard widgets
-    $this->card(
-      "Dashboard Widgets",
-      "Hide WordPress core and plugin widgets from the admin dashboard.",
-      function () use ($s) {
-        $this->section_label("WordPress Core");
-
-        $core_items = [
-          "remove_welcome_panel" => "Welcome Panel",
-          "remove_at_a_glance" => "At a Glance",
-          "remove_activity" => "Activity",
-          "remove_quick_draft" => "Quick Draft",
-          "remove_wp_news" => "Events & News",
-          "remove_site_health" => "Site Health Status",
-          "remove_php_nag" => "PHP Update Nag",
-          "remove_browser_nag" => "Browser Nag",
-        ];
-
-        echo '<div class="cdg-check-grid">';
-        foreach ($core_items as $key => $label) {
-          echo $this->check_item($key, (bool) $s[$key], $label); // phpcs:ignore WordPress.Security.EscapeOutput
-        }
-        echo "</div>";
-
-        // Plugin widgets
-        $this->section_label("Plugin Widgets");
-
-        // Belt-and-suspenders: the capture already excludes these IDs, but
-        // filter defensively here too in case the transient pre-dates this fix.
-        $plugin_widgets = array_filter(
-          CDG_Core_Cleanup::get_available_widgets(),
-          fn($w) => !in_array($w["id"], CDG_Core_Cleanup::CORE_WIDGET_IDS, true)
-        );
-
-        $hidden = $s["hidden_dashboard_widgets"] ?? [];
-
-        if (empty($plugin_widgets)) {
-          echo '<div class="cdg-empty">' .
-            esc_html__(
-              "No plugin widgets detected yet. Visit the Dashboard once to populate this list.",
-              "cdg-core"
-            ) .
-            "</div>";
-        } else {
           echo '<div class="cdg-check-grid">';
-          foreach ($plugin_widgets as $widget) {
-            echo '<label class="cdg-check-item">' .
-              '<input type="checkbox" name="hidden_dashboard_widgets[]" value="' .
-              esc_attr($widget["id"]) .
-              '"' .
-              (in_array($widget["id"], $hidden, true) ? " checked" : "") .
-              ">" .
-              '<span class="cdg-check-box"></span>' .
-              "<span>" .
-              esc_html($widget["title"]) .
-              ' <span class="cdg-widget-id">' .
-              esc_html($widget["id"]) .
-              "</span></span>" .
-              "</label>";
+          foreach ($items as $key => $label) {
+            echo $this->check_item($key, (bool) $s[$key], $label); // phpcs:ignore WordPress.Security.EscapeOutput
           }
           echo "</div>";
         }
-      }
-    );
+      );
+    }
+
+    // Dashboard widgets
+    if ($this->want($only, "dash_widgets")) {
+      $this->card(
+        "Dashboard Widgets",
+        "Hide WordPress core and plugin widgets from the admin dashboard.",
+        function () use ($s) {
+          $this->section_label("WordPress Core");
+
+          $core_items = [
+            "remove_welcome_panel" => "Welcome Panel",
+            "remove_at_a_glance" => "At a Glance",
+            "remove_activity" => "Activity",
+            "remove_quick_draft" => "Quick Draft",
+            "remove_wp_news" => "Events & News",
+            "remove_site_health" => "Site Health Status",
+            "remove_php_nag" => "PHP Update Nag",
+            "remove_browser_nag" => "Browser Nag",
+          ];
+
+          echo '<div class="cdg-check-grid">';
+          foreach ($core_items as $key => $label) {
+            echo $this->check_item($key, (bool) $s[$key], $label); // phpcs:ignore WordPress.Security.EscapeOutput
+          }
+          echo "</div>";
+
+          // Plugin widgets
+          $this->section_label("Plugin Widgets");
+
+          // Belt-and-suspenders: the capture already excludes these IDs, but
+          // filter defensively here too in case the transient pre-dates this fix.
+          $plugin_widgets = array_filter(
+            CDG_Core_Cleanup::get_available_widgets(),
+            fn($w) => !in_array($w["id"], CDG_Core_Cleanup::CORE_WIDGET_IDS, true)
+          );
+
+          $hidden = $s["hidden_dashboard_widgets"] ?? [];
+
+          if (empty($plugin_widgets)) {
+            echo '<div class="cdg-empty">' .
+              esc_html__(
+                "No plugin widgets detected yet. Visit the Dashboard once to populate this list.",
+                "cdg-core"
+              ) .
+              "</div>";
+          } else {
+            echo '<div class="cdg-check-grid">';
+            foreach ($plugin_widgets as $widget) {
+              echo '<label class="cdg-check-item">' .
+                '<input type="checkbox" name="hidden_dashboard_widgets[]" value="' .
+                esc_attr($widget["id"]) .
+                '"' .
+                (in_array($widget["id"], $hidden, true) ? " checked" : "") .
+                ">" .
+                '<span class="cdg-check-box"></span>' .
+                "<span>" .
+                esc_html($widget["title"]) .
+                ' <span class="cdg-widget-id">' .
+                esc_html($widget["id"]) .
+                "</span></span>" .
+                "</label>";
+            }
+            echo "</div>";
+          }
+        }
+      );
+    }
 
   }
 
@@ -1819,495 +2153,527 @@ class CDG_Core_Admin
    * TAB: PERFORMANCE
    * ═══════════════════════════════════════════════════════════ */
 
-  private function tab_performance(array $s): void
+  /**
+   * @param string[] $only Card keys to render; empty renders all.
+   */
+  private function tab_performance(array $s, array $only = []): void
   {
-    $this->card(
-      "Block Editor (Gutenberg)",
-      "Control how Gutenberg CSS/JS are loaded across the site.",
-      function () use ($s) {
-        $this->row(
-          "Mode",
-          "",
-          $this->radio_group(
-            "gutenberg_mode",
-            [
-              "default" => ["Default", "WordPress default Gutenberg behavior"],
-              "optimize" => [
-                "Optimize",
-                "Remove CSS/JS on non-block pages (recommended)",
+    if ($this->want($only, "gutenberg")) {
+      $this->card(
+        "Block Editor (Gutenberg)",
+        "Control how Gutenberg CSS/JS are loaded across the site.",
+        function () use ($s) {
+          $this->row(
+            "Mode",
+            "",
+            $this->radio_group(
+              "gutenberg_mode",
+              [
+                "default" => ["Default", "WordPress default Gutenberg behavior"],
+                "optimize" => [
+                  "Optimize",
+                  "Remove CSS/JS on non-block pages (recommended)",
+                ],
+                "disable" => [
+                  "Disable",
+                  "Disable block editor entirely — use Classic Editor",
+                ],
               ],
-              "disable" => [
-                "Disable",
-                "Disable block editor entirely — use Classic Editor",
-              ],
-            ],
-            $s["gutenberg_mode"]
-          )
-        );
-      }
-    );
-
-    $this->card("Query Optimizations", "", function () use ($s) {
-      $this->row(
-        "Optimize Search Queries",
-        "Adds post type limits to search queries to reduce database load.",
-        $this->sw("optimize_search", $s["optimize_search"])
-      );
-      $this->row(
-        "Optimize Archive Queries",
-        "Limits fields returned for archive page listings.",
-        $this->sw("optimize_archives", $s["optimize_archives"])
-      );
-    });
-
-    $this->card("Images", "", function () use ($s) {
-      $this->row(
-        "Native Lazy Loading",
-        'Adds <code>loading="lazy"</code> and aspect-ratio CSS to images to reduce Cumulative Layout Shift.',
-        $this->sw("enable_lazy_loading", $s["enable_lazy_loading"])
-      );
-
-      $this->row(
-        "Always Remove medium_large",
-        "Prevents WordPress from generating the 768px intermediate image size on upload.",
-        $this->sw("remove_medium_large", $s["remove_medium_large"])
-      );
-
-      // Disable additional image sizes
-      $sizes = CDG_Core_Performance::get_available_image_sizes_static();
-      $disabled = $s["disabled_image_sizes"] ?? [];
-
-      if (!empty($sizes)) {
-        $size_checks = "";
-        foreach ($sizes as $name => $data) {
-          $size_checks .= $this->check_item(
-            "disabled_image_sizes[]",
-            in_array($name, $disabled, true),
-            "{$name} ({$data["width"]}×{$data["height"]})",
-            $name
+              $s["gutenberg_mode"]
+            )
           );
         }
-        $this->row(
-          "Disable Image Sizes",
-          "Stop WordPress from generating specific sizes on upload.",
-          '<div class="cdg-check-list">' . $size_checks . "</div>"
-        );
-      }
-
-      $this->row(
-        "Remove s.w.org DNS Prefetch",
-        "Removes the WordPress.org DNS prefetch hint from the document head.",
-        $this->sw("remove_dns_prefetch", $s["remove_dns_prefetch"])
       );
-    });
+    }
 
-    $this->card(
-      "Post Revisions",
-      "Limit how many revisions WordPress keeps per post to reduce database bloat.",
-      function () use ($s) {
-        $mode = $s["post_revisions_mode"];
-        $limit = absint($s["post_revisions_limit"]);
-
-        $limited_label =
-          "Limited &mdash; keep " .
-          '<input type="number" name="post_revisions_limit" value="' .
-          esc_attr($limit) .
-          '" min="1" max="100" class="cdg-input-inline"' .
-          ($mode !== "limited" ? " disabled" : "") .
-          ">" .
-          " revisions per post";
-
+    if ($this->want($only, "query")) {
+      $this->card("Query Optimizations", "", function () use ($s) {
         $this->row(
-          "Revision Policy",
-          "",
-          $this->radio_group_raw(
-            "post_revisions_mode",
-            [
-              "unlimited" => [
-                "Unlimited",
-                "WordPress default — keep all revisions",
-              ],
-              "limited" => [$limited_label, ""],
-              "disabled" => ["Disabled", "Never save post revisions"],
-            ],
-            $mode
-          )
+          "Optimize Search Queries",
+          "Adds post type limits to search queries to reduce database load.",
+          $this->sw("optimize_search", $s["optimize_search"])
         );
-      }
-    );
-
-    $this->card(
-      "Database Cleanup",
-      "Reduce database bloat without touching anything still in use.",
-      function () use ($s) {
         $this->row(
-          "Clean Up Expired Transients",
-          "Daily cron removes transients whose expiration has already passed. Only ever touches rows WordPress itself already considers dead &#8212; safe alongside Divi&#8217;s own caching.",
-          $this->sw(
-            "cleanup_expired_transients",
-            $s["cleanup_expired_transients"]
-          )
+          "Optimize Archive Queries",
+          "Limits fields returned for archive page listings.",
+          $this->sw("optimize_archives", $s["optimize_archives"])
         );
-      }
-    );
-
-    $this->card(
-      "WordPress Heartbeat",
-      "Control how often WordPress polls the server to maintain sessions and enable autosave.",
-      function () use ($s) {
         $this->row(
-          "Admin Heartbeat",
-          "",
-          '<select name="heartbeat_admin" class="cdg-select">' .
-            $this->select_options(
+          "Remove s.w.org DNS Prefetch",
+          "Removes the WordPress.org DNS prefetch hint from the document head.",
+          $this->sw("remove_dns_prefetch", $s["remove_dns_prefetch"])
+        );
+      });
+    }
+
+    if ($this->want($only, "images")) {
+      $this->card("Images", "", function () use ($s) {
+        $this->row(
+          "Native Lazy Loading",
+          'Adds <code>loading="lazy"</code> and aspect-ratio CSS to images to reduce Cumulative Layout Shift.',
+          $this->sw("enable_lazy_loading", $s["enable_lazy_loading"])
+        );
+
+        $this->row(
+          "Always Remove medium_large",
+          "Prevents WordPress from generating the 768px intermediate image size on upload.",
+          $this->sw("remove_medium_large", $s["remove_medium_large"])
+        );
+
+        // Disable additional image sizes
+        $sizes = CDG_Core_Performance::get_available_image_sizes_static();
+        $disabled = $s["disabled_image_sizes"] ?? [];
+
+        if (!empty($sizes)) {
+          $size_checks = "";
+          foreach ($sizes as $name => $data) {
+            $size_checks .= $this->check_item(
+              "disabled_image_sizes[]",
+              in_array($name, $disabled, true),
+              "{$name} ({$data["width"]}×{$data["height"]})",
+              $name
+            );
+          }
+          $this->row(
+            "Disable Image Sizes",
+            "Stop WordPress from generating specific sizes on upload.",
+            '<div class="cdg-check-list">' . $size_checks . "</div>"
+          );
+        }
+
+      });
+    }
+
+    if ($this->want($only, "revisions")) {
+      $this->card(
+        "Post Revisions",
+        "Limit how many revisions WordPress keeps per post to reduce database bloat.",
+        function () use ($s) {
+          $mode = $s["post_revisions_mode"];
+          $limit = absint($s["post_revisions_limit"]);
+
+          $limited_label =
+            "Limited &mdash; keep " .
+            '<input type="number" name="post_revisions_limit" value="' .
+            esc_attr($limit) .
+            '" min="1" max="100" class="cdg-input-inline"' .
+            ($mode !== "limited" ? " disabled" : "") .
+            ">" .
+            " revisions per post";
+
+          $this->row(
+            "Revision Policy",
+            "",
+            $this->radio_group_raw(
+              "post_revisions_mode",
               [
-                "default" => "WordPress Default",
-                "60" => "60 seconds (recommended)",
-                "120" => "120 seconds",
-                "disable" => "Disabled",
+                "unlimited" => [
+                  "Unlimited",
+                  "WordPress default — keep all revisions",
+                ],
+                "limited" => [$limited_label, ""],
+                "disabled" => ["Disabled", "Never save post revisions"],
               ],
-              $s["heartbeat_admin"]
-            ) .
-            "</select>"
-        );
+              $mode
+            )
+          );
+        }
+      );
+    }
 
-        $this->row(
-          "Frontend Heartbeat",
-          "",
-          '<select name="heartbeat_frontend" class="cdg-select">' .
-            $this->select_options(
+    if ($this->want($only, "dbcleanup")) {
+      $this->card(
+        "Database Cleanup",
+        "Reduce database bloat without touching anything still in use.",
+        function () use ($s) {
+          $this->row(
+            "Clean Up Expired Transients",
+            "Daily cron removes transients whose expiration has already passed. Only ever touches rows WordPress itself already considers dead &#8212; safe alongside Divi&#8217;s own caching.",
+            $this->sw(
+              "cleanup_expired_transients",
+              $s["cleanup_expired_transients"]
+            )
+          );
+        }
+      );
+    }
+
+    if ($this->want($only, "heartbeat")) {
+      $this->card(
+        "WordPress Heartbeat",
+        "Control how often WordPress polls the server to maintain sessions and enable autosave.",
+        function () use ($s) {
+          $this->row(
+            "Admin Heartbeat",
+            "",
+            '<select name="heartbeat_admin" class="cdg-select">' .
+              $this->select_options(
+                [
+                  "default" => "WordPress Default",
+                  "60" => "60 seconds (recommended)",
+                  "120" => "120 seconds",
+                  "disable" => "Disabled",
+                ],
+                $s["heartbeat_admin"]
+              ) .
+              "</select>"
+          );
+
+          $this->row(
+            "Frontend Heartbeat",
+            "",
+            '<select name="heartbeat_frontend" class="cdg-select">' .
+              $this->select_options(
+                [
+                  "default" => "WordPress Default",
+                  "120" => "120 seconds",
+                  "disable" => "Disabled (recommended)",
+                ],
+                $s["heartbeat_frontend"]
+              ) .
+              "</select>"
+          );
+
+          $this->row(
+            "Exception: Divi Visual Builder",
+            "Keep heartbeat active while the Divi builder is open, even if disabled above.",
+            $this->sw(
+              "heartbeat_exception_builder",
+              $s["heartbeat_exception_builder"]
+            )
+          );
+        }
+      );
+    }
+
+    if ($this->want($only, "uploads")) {
+      $this->card(
+        "Media &amp; Uploads",
+        "Allow additional file types in the Media Library. Enable only what&#8217;s needed; restrict to admins where possible.",
+        function () use ($s) {
+          // SVG
+          $this->section_label("SVG Files");
+          $this->row(
+            "Allow SVG Uploads",
+            "SVGs can contain malicious code &#8212; restrict to admins when possible.",
+            $this->sw("enable_svg_uploads", $s["enable_svg_uploads"])
+          );
+          $this->row(
+            "Restrict to Administrators",
+            "Only users with <code>manage_options</code> can upload SVGs.",
+            $this->sw("svg_admin_only", $s["svg_admin_only"]),
+            true,
+            "cdg-svg-admin-row",
+            !$s["enable_svg_uploads"] ? "cdg-disabled" : ""
+          );
+
+          // Fonts
+          $this->section_label("Font Files", "OTF, TTF, WOFF, WOFF2");
+          $this->row(
+            "Allow Font Uploads",
+            "Enables custom font files for use with Divi or custom CSS.",
+            $this->sw("enable_font_uploads", $s["enable_font_uploads"])
+          );
+          $this->row(
+            "Restrict to Administrators",
+            "Only users with <code>manage_options</code> can upload font files.",
+            $this->sw("font_admin_only", $s["font_admin_only"]),
+            true,
+            "cdg-font-admin-row",
+            !$s["enable_font_uploads"] ? "cdg-disabled" : ""
+          );
+
+          // Lottie
+          $this->section_label("Lottie Animations", ".json, .lottie");
+          $this->row(
+            "Allow Lottie Uploads",
+            "Enables .json and .lottie files for animation libraries.",
+            $this->sw("enable_lottie_uploads", $s["enable_lottie_uploads"])
+          );
+          $this->row(
+            "Restrict to Administrators",
+            "Only users with <code>manage_options</code> can upload Lottie files.",
+            $this->sw("lottie_admin_only", $s["lottie_admin_only"]),
+            true,
+            "cdg-lottie-admin-row",
+            !$s["enable_lottie_uploads"] ? "cdg-disabled" : ""
+          );
+        }
+      );
+    }
+
+    if ($this->want($only, "webp")) {
+      $this->card(
+        "Image Optimization",
+        "Optimize images as they are uploaded. WebP files are served on the front end; originals are kept unless you compress them.",
+        function () use ($s) {
+          $this->row(
+            "Optimize Images on Upload",
+            "Applies to JPG and PNG uploads, including every generated size.",
+            $this->sw("enable_webp", !empty($s["enable_webp"]))
+          );
+
+          echo '<div id="cdg-webp-sub-settings" class="' .
+            (empty($s["enable_webp"]) ? "cdg-disabled" : "") .
+            '">';
+
+          $this->row(
+            "Mode",
+            "",
+            $this->radio_group(
+              "webp_mode",
               [
-                "default" => "WordPress Default",
-                "120" => "120 seconds",
-                "disable" => "Disabled (recommended)",
+                "convert"  => ["Convert only", "Writes a WebP copy next to each image. Originals are untouched."],
+                "compress" => ["Compress only", "Re-encodes the original JPG/PNG in place at the level below."],
+                "both"     => ["Convert + Compress", "Makes the WebP first, then compresses the original."],
               ],
-              $s["heartbeat_frontend"]
-            ) .
-            "</select>"
-        );
+              (string) ($s["webp_mode"] ?? "convert")
+            ),
+            true,
+            "",
+            "cdg-row-stack"
+          );
 
-        $this->row(
-          "Exception: Divi Visual Builder",
-          "Keep heartbeat active while the Divi builder is open, even if disabled above.",
-          $this->sw(
-            "heartbeat_exception_builder",
-            $s["heartbeat_exception_builder"]
-          )
-        );
-      }
-    );
+          $this->row(
+            "Compression Level",
+            "Quality from 1 to 100. Around 80 is a good balance of size and sharpness; lower is smaller.",
+            '<input type="number" name="webp_quality" value="' .
+              esc_attr((int) ($s["webp_quality"] ?? 80)) .
+              '" min="1" max="100" class="cdg-input-inline">',
+            true
+          );
 
-    $this->card(
-      "Media &amp; Uploads",
-      "Allow additional file types in the Media Library. Enable only what&#8217;s needed; restrict to admins where possible.",
-      function () use ($s) {
-        // SVG
-        $this->section_label("SVG Files");
-        $this->row(
-          "Allow SVG Uploads",
-          "SVGs can contain malicious code &#8212; restrict to admins when possible.",
-          $this->sw("enable_svg_uploads", $s["enable_svg_uploads"])
-        );
-        $this->row(
-          "Restrict to Administrators",
-          "Only users with <code>manage_options</code> can upload SVGs.",
-          $this->sw("svg_admin_only", $s["svg_admin_only"]),
-          true,
-          "cdg-svg-admin-row",
-          !$s["enable_svg_uploads"] ? "cdg-disabled" : ""
-        );
+          $this->row(
+            "Resize Large Uploads",
+            "Proportionally shrinks images wider than the max width. Never enlarges, and applies to new uploads only.",
+            $this->sw("webp_resize", !empty($s["webp_resize"])),
+            true
+          );
 
-        // Fonts
-        $this->section_label("Font Files", "OTF, TTF, WOFF, WOFF2");
-        $this->row(
-          "Allow Font Uploads",
-          "Enables custom font files for use with Divi or custom CSS.",
-          $this->sw("enable_font_uploads", $s["enable_font_uploads"])
-        );
-        $this->row(
-          "Restrict to Administrators",
-          "Only users with <code>manage_options</code> can upload font files.",
-          $this->sw("font_admin_only", $s["font_admin_only"]),
-          true,
-          "cdg-font-admin-row",
-          !$s["enable_font_uploads"] ? "cdg-disabled" : ""
-        );
+          $this->row(
+            "Max Width (px)",
+            "For example, a 6,000px upload becomes 2,400px wide with the height scaled to match.",
+            '<input type="number" name="webp_max_width" value="' .
+              esc_attr((int) ($s["webp_max_width"] ?? 2400)) .
+              '" min="320" max="10000" step="10" class="cdg-input-inline">',
+            true,
+            "cdg-webp-resize-row",
+            empty($s["webp_resize"]) ? "cdg-disabled" : ""
+          );
 
-        // Lottie
-        $this->section_label("Lottie Animations", ".json, .lottie");
-        $this->row(
-          "Allow Lottie Uploads",
-          "Enables .json and .lottie files for animation libraries.",
-          $this->sw("enable_lottie_uploads", $s["enable_lottie_uploads"])
-        );
-        $this->row(
-          "Restrict to Administrators",
-          "Only users with <code>manage_options</code> can upload Lottie files.",
-          $this->sw("lottie_admin_only", $s["lottie_admin_only"]),
-          true,
-          "cdg-lottie-admin-row",
-          !$s["enable_lottie_uploads"] ? "cdg-disabled" : ""
-        );
-      }
-    );
+          $this->row(
+            "Keep Backups For (days)",
+            "How long the originals backup zip is kept before it is deleted automatically. Between 7 and 90 days.",
+            '<input type="number" name="webp_backup_retention_days" value="' .
+              esc_attr((int) ($s["webp_backup_retention_days"] ?? 30)) .
+              '" min="7" max="90" class="cdg-input-inline">',
+            true
+          );
 
-    $this->card(
-      "Image Optimization",
-      "Optimize images as they are uploaded. WebP files are served on the front end; originals are kept unless you compress them.",
-      function () use ($s) {
-        $this->row(
-          "Optimize Images on Upload",
-          "Applies to JPG and PNG uploads, including every generated size.",
-          $this->sw("enable_webp", !empty($s["enable_webp"]))
-        );
+          $this->section_label("Existing Images");
+          $this->webp_tools_markup();
 
-        echo '<div id="cdg-webp-sub-settings" class="' .
-          (empty($s["enable_webp"]) ? "cdg-disabled" : "") .
-          '">';
-
-        $this->row(
-          "Mode",
-          "",
-          $this->radio_group(
-            "webp_mode",
-            [
-              "convert"  => ["Convert only", "Writes a WebP copy next to each image. Originals are untouched."],
-              "compress" => ["Compress only", "Re-encodes the original JPG/PNG in place at the level below."],
-              "both"     => ["Convert + Compress", "Makes the WebP first, then compresses the original."],
-            ],
-            (string) ($s["webp_mode"] ?? "convert")
-          ),
-          true,
-          "",
-          "cdg-row-stack"
-        );
-
-        $this->row(
-          "Compression Level",
-          "Quality from 1 to 100. Around 80 is a good balance of size and sharpness; lower is smaller.",
-          '<input type="number" name="webp_quality" value="' .
-            esc_attr((int) ($s["webp_quality"] ?? 80)) .
-            '" min="1" max="100" class="cdg-input-inline">',
-          true
-        );
-
-        $this->row(
-          "Resize Large Uploads",
-          "Proportionally shrinks images wider than the max width. Never enlarges, and applies to new uploads only.",
-          $this->sw("webp_resize", !empty($s["webp_resize"])),
-          true
-        );
-
-        $this->row(
-          "Max Width (px)",
-          "For example, a 6,000px upload becomes 2,400px wide with the height scaled to match.",
-          '<input type="number" name="webp_max_width" value="' .
-            esc_attr((int) ($s["webp_max_width"] ?? 2400)) .
-            '" min="320" max="10000" step="10" class="cdg-input-inline">',
-          true,
-          "cdg-webp-resize-row",
-          empty($s["webp_resize"]) ? "cdg-disabled" : ""
-        );
-
-        $this->row(
-          "Keep Backups For (days)",
-          "How long the originals backup zip is kept before it is deleted automatically. Between 7 and 90 days.",
-          '<input type="number" name="webp_backup_retention_days" value="' .
-            esc_attr((int) ($s["webp_backup_retention_days"] ?? 30)) .
-            '" min="7" max="90" class="cdg-input-inline">',
-          true
-        );
-
-        $this->section_label("Existing Images");
-        $this->webp_tools_markup();
-
-        echo "</div>";
-      }
-    );
+          echo "</div>";
+        }
+      );
+    }
   }
 
   /* ═══════════════════════════════════════════════════════════
    * TAB: ADMIN
    * ═══════════════════════════════════════════════════════════ */
 
-  private function tab_admin(array $s): void
+  /**
+   * @param string[] $only Card keys to render; empty renders all.
+   */
+  private function tab_admin(array $s, array $only = []): void
   {
-    $this->card(
-      "Login Page",
-      "Customize the WordPress login page with site branding and a cleaner experience.",
-      function () use ($s) {
-        $this->row(
-          "Enable Custom Login",
-          "Replaces the WordPress logo with the site logo, applies the site accent color, and styles the form as a card.",
-          $this->sw("enable_custom_login", $s["enable_custom_login"])
-        );
+    if ($this->want($only, "login")) {
+      $this->card(
+        "Login Page",
+        "Customize the WordPress login page with site branding and a cleaner experience.",
+        function () use ($s) {
+          $this->row(
+            "Enable Custom Login",
+            "Replaces the WordPress logo with the site logo, applies the site accent color, and styles the form as a card.",
+            $this->sw("enable_custom_login", $s["enable_custom_login"])
+          );
 
-        $sub_class = !$s["enable_custom_login"] ? "cdg-disabled" : "";
-        echo '<div id="cdg-login-sub-settings" class="' .
-          esc_attr($sub_class) .
-          '">';
+          $sub_class = !$s["enable_custom_login"] ? "cdg-disabled" : "";
+          echo '<div id="cdg-login-sub-settings" class="' .
+            esc_attr($sub_class) .
+            '">';
 
-        // Logo upload
-        $logo_id = absint($s["login_logo_id"] ?? 0);
-        $logo_src = $logo_id
-          ? wp_get_attachment_image_url($logo_id, "thumbnail")
-          : "";
+          // Logo upload
+          $logo_id = absint($s["login_logo_id"] ?? 0);
+          $logo_src = $logo_id
+            ? wp_get_attachment_image_url($logo_id, "thumbnail")
+            : "";
 
-        $logo_control =
-          '<div class="cdg-media-picker">' .
-          '<input type="hidden" name="login_logo_id" id="cdg-login-logo-id" value="' .
-          esc_attr($logo_id ?: "") .
-          '">' .
-          '<div class="cdg-media-preview" id="cdg-login-logo-preview"' .
-          ($logo_src ? "" : ' style="display:none;"') .
-          ">" .
-          '<img id="cdg-login-logo-img" src="' .
-          esc_url($logo_src) .
-          '" alt="">' .
-          "</div>" .
-          '<div class="cdg-media-btns">' .
-          '<button type="button" class="cdg-btn cdg-btn-secondary" id="cdg-login-logo-upload">' .
-          esc_html($logo_id ? "Change Logo" : "Select Logo") .
-          "</button>" .
-          '<button type="button" class="cdg-btn cdg-btn-link" id="cdg-login-logo-remove"' .
-          ($logo_id ? "" : ' style="display:none;"') .
-          ">Remove</button>" .
-          "</div>" .
-          "</div>";
+          $logo_control =
+            '<div class="cdg-media-picker">' .
+            '<input type="hidden" name="login_logo_id" id="cdg-login-logo-id" value="' .
+            esc_attr($logo_id ?: "") .
+            '">' .
+            '<div class="cdg-media-preview" id="cdg-login-logo-preview"' .
+            ($logo_src ? "" : ' style="display:none;"') .
+            ">" .
+            '<img id="cdg-login-logo-img" src="' .
+            esc_url($logo_src) .
+            '" alt="">' .
+            "</div>" .
+            '<div class="cdg-media-btns">' .
+            '<button type="button" class="cdg-btn cdg-btn-secondary" id="cdg-login-logo-upload">' .
+            esc_html($logo_id ? "Change Logo" : "Select Logo") .
+            "</button>" .
+            '<button type="button" class="cdg-btn cdg-btn-link" id="cdg-login-logo-remove"' .
+            ($logo_id ? "" : ' style="display:none;"') .
+            ">Remove</button>" .
+            "</div>" .
+            "</div>";
 
-        $this->row(
-          "Login Logo",
-          "Displayed in place of the WordPress logo on the login page. Leave empty to use the site&#8217;s Customizer logo, or the WordPress logo if none is set.",
-          $logo_control,
-          true
-        );
+          $this->row(
+            "Login Logo",
+            "Displayed in place of the WordPress logo on the login page. Leave empty to use the site&#8217;s Customizer logo, or the WordPress logo if none is set.",
+            $logo_control,
+            true
+          );
 
-        $this->row(
-          "Hide &#8220;Back to Site&#8221; Link",
-          "Removes the <code>#backtoblog</code> link beneath the login form.",
-          $this->sw(
-            "login_hide_backtoblog",
-            $s["login_hide_backtoblog"]
-          ),
-          true
-        );
+          $this->row(
+            "Hide &#8220;Back to Site&#8221; Link",
+            "Removes the <code>#backtoblog</code> link beneath the login form.",
+            $this->sw(
+              "login_hide_backtoblog",
+              $s["login_hide_backtoblog"]
+            ),
+            true
+          );
 
-        $this->row(
-          "Hide Register Link",
-          "Hides the Register link. Only relevant when user registration is enabled in Settings.",
-          $this->sw(
-            "login_hide_register_link",
-            $s["login_hide_register_link"]
-          ),
-          true
-        );
+          $this->row(
+            "Hide Register Link",
+            "Hides the Register link. Only relevant when user registration is enabled in Settings.",
+            $this->sw(
+              "login_hide_register_link",
+              $s["login_hide_register_link"]
+            ),
+            true
+          );
 
-        $this->row(
-          "Hide Language Switcher",
-          "Removes the language dropdown added in WordPress 5.9+.",
-          $this->sw(
-            "login_hide_language_switcher",
-            $s["login_hide_language_switcher"]
-          ),
-          true
-        );
+          $this->row(
+            "Hide Language Switcher",
+            "Removes the language dropdown added in WordPress 5.9+.",
+            $this->sw(
+              "login_hide_language_switcher",
+              $s["login_hide_language_switcher"]
+            ),
+            true
+          );
 
-        echo "</div>";
+          echo "</div>";
 
-        $this->row(
-          "Generic Error Messages",
-          'Replaces specific error messages like &#8220;The password you entered for <em>username</em> is incorrect&#8221; with a generic message to prevent user enumeration.',
-          $this->sw("login_generic_errors", $s["login_generic_errors"])
-        );
-      }
-    );
+          $this->row(
+            "Generic Error Messages",
+            'Replaces specific error messages like &#8220;The password you entered for <em>username</em> is incorrect&#8221; with a generic message to prevent user enumeration.',
+            $this->sw("login_generic_errors", $s["login_generic_errors"])
+          );
+        }
+      );
+    }
 
-    $this->card(
-      "Admin Branding",
-      "Customize the WordPress admin footer with CDG branding.",
-      function () use ($s) {
-        $this->row(
-          "Enable Custom Footer",
-          "Replaces &#8220;Thank you for creating with WordPress&#8221; with custom text.",
-          $this->sw("enable_admin_branding", $s["enable_admin_branding"])
-        );
+    if ($this->want($only, "branding")) {
+      $this->card(
+        "Admin Branding",
+        "Customize the WordPress admin footer with CDG branding.",
+        function () use ($s) {
+          $this->row(
+            "Enable Custom Footer",
+            "Replaces &#8220;Thank you for creating with WordPress&#8221; with custom text.",
+            $this->sw("enable_admin_branding", $s["enable_admin_branding"])
+          );
 
-        $this->row(
-          "Footer Text",
-          "HTML allowed &#8212; links, <code>em</code>, <code>strong</code> are supported.",
-          '<input type="text" name="admin_footer_text" value="' .
-            esc_attr($s["admin_footer_text"]) .
-            '" class="cdg-input" style="width:320px;">'
-        );
-      }
-    );
+          $this->row(
+            "Footer Text",
+            "HTML allowed &#8212; links, <code>em</code>, <code>strong</code> are supported.",
+            '<input type="text" name="admin_footer_text" value="' .
+              esc_attr($s["admin_footer_text"]) .
+              '" class="cdg-input" style="width:320px;">'
+          );
+        }
+      );
+    }
 
-    $this->card(
-      "Browser Theme Color",
-      'Controls the <code>&lt;meta name="theme-color"&gt;</code> tag used by mobile browsers to tint the address bar.',
-      function () use ($s) {
-        $this->row(
-          "Mode",
-          "",
-          $this->radio_group(
-            "theme_color_mode",
-            [
-              "auto" => [
-                "Auto",
-                "Reads Divi&#8217;s accent color automatically",
+    if ($this->want($only, "theme_color")) {
+      $this->card(
+        "Browser Theme Color",
+        'Controls the <code>&lt;meta name="theme-color"&gt;</code> tag used by mobile browsers to tint the address bar.',
+        function () use ($s) {
+          $this->row(
+            "Mode",
+            "",
+            $this->radio_group(
+              "theme_color_mode",
+              [
+                "auto" => [
+                  "Auto",
+                  "Reads Divi&#8217;s accent color automatically",
+                ],
+                "custom" => ["Custom", "Use a manually specified hex color"],
+                "disabled" => [
+                  "Disabled",
+                  "Do not output a theme-color meta tag",
+                ],
               ],
-              "custom" => ["Custom", "Use a manually specified hex color"],
-              "disabled" => [
-                "Disabled",
-                "Do not output a theme-color meta tag",
-              ],
-            ],
-            $s["theme_color_mode"]
-          )
-        );
+              $s["theme_color_mode"]
+            )
+          );
 
-        $hex = esc_attr($s["theme_color_hex"]);
-        $this->row(
-          "Custom Color",
-          "Only used when mode is set to &#8220;Custom&#8221;. Enter a valid hex value.",
-          '<div class="cdg-color-row">' .
-            '<div class="cdg-color-swatch" id="cdg-color-swatch" style="background-color:' .
-            $hex .
-            ';"></div>' .
-            '<input type="text" name="theme_color_hex" value="' .
-            $hex .
-            '" class="cdg-input cdg-input-w100" placeholder="#F34F27">' .
-            "</div>",
-          false,
-          "cdg-custom-color-row",
-          $s["theme_color_mode"] !== "custom" ? "cdg-disabled" : ""
-        );
-      }
-    );
+          $hex = esc_attr($s["theme_color_hex"]);
+          $this->row(
+            "Custom Color",
+            "Only used when mode is set to &#8220;Custom&#8221;. Enter a valid hex value.",
+            '<div class="cdg-color-row">' .
+              '<div class="cdg-color-swatch" id="cdg-color-swatch" style="background-color:' .
+              $hex .
+              ';"></div>' .
+              '<input type="text" name="theme_color_hex" value="' .
+              $hex .
+              '" class="cdg-input cdg-input-w100" placeholder="#F34F27">' .
+              "</div>",
+            false,
+            "cdg-custom-color-row",
+            $s["theme_color_mode"] !== "custom" ? "cdg-disabled" : ""
+          );
+        }
+      );
+    }
 
-    $this->card(
-      "Admin Notices",
-      "Plugins and themes fill the top of admin screens with banners: reviews, upsells, update reminders. This moves them into a <strong>Notices</strong> button in the admin bar, with a count, so they're one click away instead of in the way.",
-      function () use ($s) {
-        $this->row(
-          "Move Notices to the Admin Bar",
-          "Notices that confirm something you just did (&#8220;Post updated&#8221;, &#8220;Settings saved&#8221;), CDG Core&#8217;s own notices, and WordPress warnings about crashed or paused plugins stay where they are.",
-          $this->sw("hide_admin_notices", (bool) $s["hide_admin_notices"])
-        );
-      }
-    );
+    if ($this->want($only, "notices")) {
+      $this->card(
+        "Admin Notices",
+        "Plugins and themes fill the top of admin screens with banners: reviews, upsells, update reminders. This moves them into a <strong>Notices</strong> button in the admin bar, with a count, so they're one click away instead of in the way.",
+        function () use ($s) {
+          $this->row(
+            "Move Notices to the Admin Bar",
+            "Notices that confirm something you just did (&#8220;Post updated&#8221;, &#8220;Settings saved&#8221;), CDG Core&#8217;s own notices, and WordPress warnings about crashed or paused plugins stay where they are.",
+            $this->sw("hide_admin_notices", (bool) $s["hide_admin_notices"])
+          );
+        }
+      );
+    }
 
-    $this->card(
-      "Custom Admin CSS",
-      "Raw CSS injected into every admin page via <code>&lt;style&gt;</code> in the <code>&lt;head&gt;</code>.",
-      function () use ($s) {
-        echo '<div class="cdg-textarea-wrap">';
-        echo '<textarea name="custom_admin_css" rows="12" class="cdg-input cdg-input-mono" style="width:100%;">' .
-          esc_textarea($s["custom_admin_css"]) .
-          "</textarea>";
-        echo "</div>";
-      }
-    );
+    if ($this->want($only, "admin_css")) {
+      $this->card(
+        "Custom Admin CSS",
+        "Raw CSS injected into every admin page via <code>&lt;style&gt;</code> in the <code>&lt;head&gt;</code>.",
+        function () use ($s) {
+          echo '<div class="cdg-textarea-wrap">';
+          echo '<textarea name="custom_admin_css" rows="12" class="cdg-input cdg-input-mono" style="width:100%;">' .
+            esc_textarea($s["custom_admin_css"]) .
+            "</textarea>";
+          echo "</div>";
+        }
+      );
+    }
   }
 
   /* ═══════════════════════════════════════════════════════════
@@ -3340,8 +3706,8 @@ class CDG_Core_Admin
       echo '<div class="cdg-guide-body">';
       echo '<p class="cdg-guide-intro">CDG Core handles WordPress optimization, security hardening, and agency-specific features for Crawford Design Group client sites.</p>';
       echo '<p class="cdg-guide-intro" style="margin-top:10px;">Settings are organized into tabs in the left sidebar. The Security Audit is a separate read-only tool available under <a class="cdg-guide-link" href="' .
-        esc_url(admin_url("tools.php?page=cdg-security-audit")) .
-        '">Tools &rsaquo; Security Audit</a>.</p>';
+        esc_url(self::page_url("cdg-security-audit")) .
+        '">Core &rsaquo; Security Audit</a>.</p>';
       echo "</div>";
     });
 
@@ -3634,7 +4000,7 @@ class CDG_Core_Admin
     // ── Image Optimization ────────────────────────────────────
     $this->card(
       "Image Optimization",
-      "Make your pages load faster by converting and shrinking images. Find it under Settings &rsaquo; CDG Core &rsaquo; Performance, in the Image Optimization card.",
+      "Make your pages load faster by converting and shrinking images. Find it under Core &rsaquo; Settings &rsaquo; Images, in the Image Optimization card.",
       function () {
         $this->section_label("What it does");
         echo '<div class="cdg-guide-body cdg-guide-group">';
@@ -3656,7 +4022,7 @@ class CDG_Core_Admin
         echo '<div class="cdg-guide-body cdg-guide-group">';
         $this->guide_item(
           "Steps",
-          "<ol><li>Go to <strong>Settings &rsaquo; CDG Core &rsaquo; Performance</strong> and scroll down to <strong>Image Optimization</strong>.</li><li>Switch on <strong>Optimize Images on Upload</strong>.</li><li>Choose a <strong>Mode</strong> (explained next).</li><li>Click <strong>Save Changes</strong>.</li></ol>New uploads get optimized from then on. Images already in your Media Library stay as they are until you run the Existing Images tools."
+          "<ol><li>Go to <strong>Core &rsaquo; Settings &rsaquo; Images</strong> and scroll down to <strong>Image Optimization</strong>.</li><li>Switch on <strong>Optimize Images on Upload</strong>.</li><li>Choose a <strong>Mode</strong> (explained next).</li><li>Click <strong>Save changes</strong> in the bar at the bottom.</li></ol>New uploads get optimized from then on. Images already in your Media Library stay as they are until you run the Existing Images tools."
         );
         echo "</div>";
 
@@ -3685,7 +4051,7 @@ class CDG_Core_Admin
         echo '<div class="cdg-guide-body cdg-guide-group">';
         $this->guide_item(
           "Steps",
-          "<ol><li>In the Image Optimization card, switch on <strong>Resize Large Uploads</strong>.</li><li>Set the <strong>Max Width</strong>. The default of 2,400 pixels suits most sites.</li><li>Click <strong>Save Changes</strong>.</li></ol>The plugin scales an image wider than your limit down to it, and shrinks the height by the same amount so nothing looks squashed. A photo 6,000 pixels wide becomes 2,400 pixels wide. It never enlarges a smaller image."
+          "<ol><li>In the Image Optimization card, switch on <strong>Resize Large Uploads</strong>.</li><li>Set the <strong>Max Width</strong>. The default of 2,400 pixels suits most sites.</li><li>Click <strong>Save changes</strong>.</li></ol>The plugin scales an image wider than your limit down to it, and shrinks the height by the same amount so nothing looks squashed. A photo 6,000 pixels wide becomes 2,400 pixels wide. It never enlarges a smaller image."
         );
         $this->guide_item(
           "Good to know",
@@ -3705,7 +4071,7 @@ class CDG_Core_Admin
         echo '<div class="cdg-guide-body cdg-guide-group">';
         $this->guide_item(
           "Steps",
-          "<ol><li>Click <strong>Save Changes</strong> first. These tools use your saved settings.</li><li>Under <strong>Existing Images</strong>, find <strong>1. Optimize existing images</strong> and click the button.</li><li>Watch the progress bar. Click <strong>Cancel</strong> to stop. If you close the page, come back later and click <strong>Resume</strong>.</li></ol>If your mode compresses, the tool asks for a recent backup before it changes your original files."
+          "<ol><li>Click <strong>Save changes</strong> first. These tools use your saved settings.</li><li>Under <strong>Existing Images</strong>, find <strong>1. Optimize existing images</strong> and click the button.</li><li>Watch the progress bar. Click <strong>Cancel</strong> to stop. If you close the page, come back later and click <strong>Resume</strong>.</li></ol>If your mode compresses, the tool asks for a recent backup before it changes your original files."
         );
         echo "</div>";
 
@@ -3841,11 +4207,11 @@ class CDG_Core_Admin
       "Redirects, Users, Media & Columns",
       "Features that live outside these settings tabs, plus the Admin Columns tab.",
       function () {
-        $this->section_label("Redirects (Tools › Redirects)");
+        $this->section_label("Redirects (Core › Redirects)");
         echo '<div class="cdg-guide-body cdg-guide-group">';
         $this->guide_item(
           "Redirects",
-          'Add old URL &rarr; new URL redirects under <a class="cdg-guide-link" href="' . esc_url(admin_url("tools.php?page=cdg-redirects")) . '">Tools &rsaquo; Redirects</a>. <strong>Exact</strong> ignores case and trailing slashes, <strong>Wildcard</strong> uses <code>*</code> (<code>/old-blog/*</code> &rarr; <code>/news/*</code>), <strong>Regex</strong> uses <code>$1</code> in the target. Types: 301, 302, 307, or 410 Gone. The visitor\'s query string is passed along. Each redirect counts its hits.'
+          'Add old URL &rarr; new URL redirects under <a class="cdg-guide-link" href="' . esc_url(self::page_url("cdg-redirects")) . '">Core &rsaquo; Redirects</a>. <strong>Exact</strong> ignores case and trailing slashes, <strong>Wildcard</strong> uses <code>*</code> (<code>/old-blog/*</code> &rarr; <code>/news/*</code>), <strong>Regex</strong> uses <code>$1</code> in the target. Types: 301, 302, 307, or 410 Gone. The visitor\'s query string is passed along. Each redirect counts its hits.'
         );
         $this->guide_item(
           "404 Log",
@@ -3891,8 +4257,8 @@ class CDG_Core_Admin
     $this->card(
       "Security Audit",
       'A read-only diagnostic page available under <a class="cdg-guide-link" href="' .
-        esc_url(admin_url("tools.php?page=cdg-security-audit")) .
-        '">Tools &rsaquo; Security Audit</a>.',
+        esc_url(self::page_url("cdg-security-audit")) .
+        '">Core &rsaquo; Security Audit</a>.',
       function () {
         echo '<div class="cdg-guide-body cdg-guide-group">';
         $this->guide_item(
