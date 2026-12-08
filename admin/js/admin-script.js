@@ -79,6 +79,7 @@
     // Site Access
     bindToggle("site_password_enabled", "cdg-site-password-sub");
     bindToggle("maintenance_enabled",   "cdg-maintenance-sub");
+    bindToggle("maintenance_password_unlock", "cdg-maintenance-unlock-sub");
     bindToggle("public_preview_enabled", "cdg-preview-sub");
 
     // Maintenance page: heading/message only apply to the built-in page.

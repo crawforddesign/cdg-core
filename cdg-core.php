@@ -4,7 +4,7 @@
  * Plugin URI: https://crawforddesigngroup.com
  * Update URI: https://github.com/crawforddesign/cdg-core
  * Description: WordPress optimizations, security hardening, and agency features for Crawford Design Group client sites.
- * Version: 1.16.0
+ * Version: 1.17.0
  * Requires at least: 6.0
  * Requires PHP: 8.0
  * Author: Crawford Design Group
@@ -37,7 +37,7 @@ if (!class_exists("CDG_Core")) {
   /**
    * Plugin Constants
    */
-  define("CDG_CORE_VERSION", "1.16.0");
+  define("CDG_CORE_VERSION", "1.17.0");
   define("CDG_CORE_DIR", plugin_dir_path(__FILE__));
   define("CDG_CORE_URL", plugin_dir_url(__FILE__));
   define("CDG_CORE_BASENAME", plugin_basename(__FILE__));
@@ -258,6 +258,8 @@ input[type=text], input[type=email], input[type=url], input[type=password], inpu
       "site_password_scope" => "staging", // staging | always
       "maintenance_enabled" => false,
       "maintenance_page_id" => 0, // 0 = built-in page
+      "maintenance_password_unlock" => false, // site password gets visitors past maintenance mode
+      "maintenance_unlock_link" => true, // "Have a password?" link on the maintenance page
       "maintenance_heading" => "We'll be back soon",
       "maintenance_message" => "We're making some improvements. Please check back shortly.",
       "public_preview_enabled" => true, // "Public Preview" box in the editor for drafts
