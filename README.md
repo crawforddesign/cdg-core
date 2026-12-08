@@ -2,7 +2,7 @@
 
 WordPress optimizations, security hardening, and agency features for Crawford Design Group client sites.
 
-## Version 1.16.0
+## Version 1.17.0
 
 ### Requirements
 
@@ -298,6 +298,10 @@ Installed sites will see the update within ~12 hours (WordPress's normal update-
 Auto-updates are not enabled by default. If you want a given site to apply releases unattended, an admin can turn on "Enable auto-updates" for CDG Core from that site's Plugins page — this uses WordPress's own fatal-error-protected update path.
 
 ### Changelog
+
+#### 1.17.0
+
+- **New: let the client past maintenance mode with the site password** (Site Access › Maintenance Mode › *Let In Visitors With the Site Password*). Visitors still get the maintenance page on every URL; anyone who enters the site password sees the whole site for 30 days. Add `?cdg_unlock` to any URL to send a client straight to the password box, then that page. A small *Have a password?* link on the maintenance page opens the same box (it can be turned off). Uses the Password Protection password and cookie whether or not Password Protection is on, so unlocked visitors bypass the SpinupWP page cache. The Password field is no longer dimmed when Password Protection is off.
 
 #### 1.16.0
 

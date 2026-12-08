@@ -34,6 +34,17 @@
  * main query, so Divi's Theme Builder templates apply to it like any other
  * page.
  *
+ * ── Maintenance with password unlock ─────────────────────────────────────
+ * Optional ("Let in visitors with the site password"). Visitors still get
+ * the maintenance page on every URL, but anyone who enters the site
+ * password sees the whole site, so a client can review it while the public
+ * can't. The maintenance page shows a small "Have a password?" link (it can
+ * be turned off), and any URL with ?cdg_unlock added asks for the password
+ * first and then opens that page, which makes it the link to send a client.
+ * It uses the same password and cookie as Password Protection, whether or
+ * not that is switched on. Unlocked visitors carry the wp-postpass_* cookie,
+ * so SpinupWP's page cache never stores or serves their pages to others.
+ *
  * A valid public preview link (CDG_Core_Public_Preview) gets past both the
  * password and maintenance mode, for that one page only.
  *
@@ -51,6 +62,9 @@ class CDG_Core_Site_Access
 {
     /** Prefix matches SpinupWP's page-cache bypass rule for wp-postpass cookies. */
     public const COOKIE_NAME = 'wp-postpass_cdg_site';
+
+    /** Add to any URL (?cdg_unlock) to get the password form during maintenance. */
+    public const UNLOCK_VAR = 'cdg_unlock';
 
     private const COOKIE_DAYS = 30;
     private const FORM_FIELD  = 'cdg_site_password';
@@ -72,9 +86,11 @@ class CDG_Core_Site_Access
             add_filter('wp_sitemaps_enabled', '__return_false');
         }
 
-        // Password protection.
-        if ($this->password_active()) {
+        // Password protection (and the password form for maintenance unlock).
+        if ($this->password_active() || $this->maintenance_unlock_active()) {
             add_action('template_redirect', [$this, 'password_gate'], -100);
+        }
+        if ($this->password_active()) {
             add_filter('rest_authentication_errors', [$this, 'password_gate_rest'], 99);
         }
 
@@ -218,9 +234,47 @@ class CDG_Core_Site_Access
         return CDG_Core_Public_Preview::is_preview_request();
     }
 
+    /**
+     * Maintenance mode with "Let in visitors with the site password" on,
+     * and a password to check against.
+     */
+    public function maintenance_unlock_active(): bool
+    {
+        return (bool) $this->plugin->get_setting('maintenance_enabled')
+            && (bool) $this->plugin->get_setting('maintenance_password_unlock')
+            && (string) $this->plugin->get_setting('site_password') !== '';
+    }
+
+    /**
+     * In unlock mode: did this request ask for the password form, or send it?
+     */
+    private function unlock_requested(): bool
+    {
+        return $this->maintenance_unlock_active()
+            && (isset($_GET[self::UNLOCK_VAR]) || isset($_POST[self::FORM_FIELD]));
+    }
+
     public function password_gate(): void
     {
-        if ($this->password_exempt() || $this->is_public_preview()) {
+        if ($this->is_public_preview()) {
+            return;
+        }
+
+        $unlocking = $this->unlock_requested();
+
+        // Already through. A logged-in user who asked for the unlock form
+        // (say a subscriber held at the maintenance page) still gets it.
+        if ($this->has_valid_cookie() || (!$unlocking && is_user_logged_in())) {
+            if ($unlocking && isset($_GET[self::UNLOCK_VAR]) && !isset($_POST[self::FORM_FIELD])) {
+                wp_safe_redirect($this->current_url(true), 302);
+                exit();
+            }
+            return;
+        }
+
+        // Unlock mode: visitors see the maintenance page unless they asked
+        // for the password form.
+        if ($this->maintenance_unlock_active() && !$unlocking) {
             return;
         }
 
@@ -241,7 +295,7 @@ class CDG_Core_Site_Access
                 ]);
 
                 // Back to the page they asked for, as a GET.
-                wp_safe_redirect($this->current_url(), 303);
+                wp_safe_redirect($this->current_url(true), 303);
                 exit();
             }
 
@@ -275,10 +329,39 @@ class CDG_Core_Site_Access
         );
     }
 
-    private function current_url(): string
+    /**
+     * @param bool $strip_unlock Drop ?cdg_unlock, for the redirect after unlocking.
+     */
+    private function current_url(bool $strip_unlock = false): string
     {
         $uri = isset($_SERVER['REQUEST_URI']) ? (string) wp_unslash($_SERVER['REQUEST_URI']) : '/';
-        return home_url($uri === '' ? '/' : $uri);
+        $url = home_url($uri === '' ? '/' : $uri);
+        return $strip_unlock ? remove_query_arg(self::UNLOCK_VAR, $url) : $url;
+    }
+
+    /**
+     * The current URL with ?cdg_unlock added: opens the password form.
+     */
+    private function unlock_url(): string
+    {
+        return add_query_arg(self::UNLOCK_VAR, '1', $this->current_url(true));
+    }
+
+    private function show_unlock_link(): bool
+    {
+        return $this->maintenance_unlock_active()
+            && (bool) $this->plugin->get_setting('maintenance_unlock_link');
+    }
+
+    /**
+     * wp_footer on a Divi-built maintenance page: a small "Have a password?"
+     * link in the corner.
+     */
+    public function render_unlock_link(): void
+    {
+        echo '<a href="' . esc_url($this->unlock_url()) . '" rel="nofollow" style="position:fixed;right:16px;bottom:16px;z-index:99999;padding:6px 12px;border-radius:999px;background:rgba(24,24,27,.75);color:#fff;font:500 13px/1.4 -apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;text-decoration:none">' .
+            esc_html__('Have a password?', 'cdg-core') .
+            '</a>';
     }
 
     private function render_password_page(bool $error): void
@@ -313,11 +396,13 @@ class CDG_Core_Site_Access
 
     /**
      * Who sees the normal site during maintenance: anyone who can edit
-     * content (Agency, Administrator, Manager, Staff, Editor, Author…).
+     * content (Agency, Administrator, Manager, Staff, Editor, Author…), and
+     * in unlock mode anyone who has entered the site password.
      */
     private function maintenance_exempt(): bool
     {
-        return current_user_can('edit_posts');
+        return current_user_can('edit_posts')
+            || ($this->maintenance_unlock_active() && $this->has_valid_cookie());
     }
 
     /**
@@ -382,6 +467,9 @@ class CDG_Core_Site_Access
             // The requested URL is now showing another page; don't let
             // WordPress "correct" it with a redirect to that page.
             remove_action('template_redirect', 'redirect_canonical');
+            if ($this->show_unlock_link()) {
+                add_action('wp_footer', [$this, 'render_unlock_link'], 999);
+            }
             return; // Normal template loading renders the page.
         }
 
@@ -402,6 +490,9 @@ class CDG_Core_Site_Access
             <?php $this->brand($this->logo_url(), $name); ?>
             <h1><?php echo esc_html($heading); ?></h1>
             <div class="cdg-sa-msg"><?php echo wp_kses_post(wpautop($message)); ?></div>
+            <?php if ($this->show_unlock_link()): ?>
+                <p class="cdg-sa-foot"><a href="<?php echo esc_url($this->unlock_url()); ?>" rel="nofollow"><?php esc_html_e('Have a password?', 'cdg-core'); ?></a></p>
+            <?php endif; ?>
         </main>
         <?php
         $this->page_close();
@@ -493,7 +584,9 @@ button:hover{filter:brightness(.92)}
         $nodes        = [];
 
         if ($this->plugin->get_setting('maintenance_enabled')) {
-            $nodes[] = ['cdg-maintenance', __('Maintenance mode', 'cdg-core'), 'cdg-ab-red', __('Visitors see the maintenance page. You see the normal site because you are logged in.', 'cdg-core')];
+            $nodes[] = ['cdg-maintenance', __('Maintenance mode', 'cdg-core'), 'cdg-ab-red', $this->maintenance_unlock_active()
+                ? __('Visitors see the maintenance page unless they enter the site password. You see the normal site because you are logged in.', 'cdg-core')
+                : __('Visitors see the maintenance page. You see the normal site because you are logged in.', 'cdg-core')];
         }
 
         if ($this->is_staging()) {

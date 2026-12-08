@@ -535,6 +535,8 @@ class CDG_Core_Admin
           ($input["site_password_scope"] ?? "staging") === "always" ? "always" : "staging";
 
         $s["maintenance_enabled"] = !empty($input["maintenance_enabled"]);
+        $s["maintenance_password_unlock"] = !empty($input["maintenance_password_unlock"]);
+        $s["maintenance_unlock_link"] = !empty($input["maintenance_unlock_link"]);
         $page_id = absint($input["maintenance_page_id"] ?? 0);
         $s["maintenance_page_id"] =
           $page_id && get_post_type($page_id) === "page" ? $page_id : 0;
@@ -2035,16 +2037,18 @@ class CDG_Core_Admin
           $this->sw("site_password_enabled", (bool) $s["site_password_enabled"])
         );
 
-        echo '<div id="cdg-site-password-sub" class="' . ($s["site_password_enabled"] ? "" : "cdg-disabled") . '">';
-
+        // Outside the dimmed sub-settings: maintenance mode's password
+        // unlock uses this password even when protection is off.
         $this->row(
           "Password",
-          "Shown here so you can share it with the client. It's a simple shared password, not a login, so don't reuse a real one.",
+          "Shown here so you can share it with the client. It's a simple shared password, not a login, so don't reuse a real one. Maintenance mode can also use it to let the client in (see below).",
           '<input type="text" name="site_password" class="cdg-input" autocomplete="off" spellcheck="false" value="' .
             esc_attr((string) $s["site_password"]) .
             '">',
           true
         );
+
+        echo '<div id="cdg-site-password-sub" class="' . ($s["site_password_enabled"] ? "" : "cdg-disabled") . '">';
 
         $this->row(
           "Where",
@@ -2076,6 +2080,26 @@ class CDG_Core_Admin
         );
 
         echo '<div id="cdg-maintenance-sub">';
+
+        $unlock_hint = "Visitors still see the maintenance page on every URL, but anyone who enters the site password (set under <em>Password Protection</em> above) sees the whole site for 30 days. This works whether or not Password Protection is switched on. To send the client a page, add <code>?" . CDG_Core_Site_Access::UNLOCK_VAR . "</code> to its URL, e.g. <code>" . esc_html(home_url("/about/?" . CDG_Core_Site_Access::UNLOCK_VAR)) . "</code>: they get the password box first, then that page.";
+        if ((string) $s["site_password"] === "") {
+          $unlock_hint = "<strong>Set a password under Password Protection first.</strong> " . $unlock_hint;
+        }
+        $this->row(
+          "Let In Visitors With the Site Password",
+          $unlock_hint,
+          $this->sw("maintenance_password_unlock", (bool) $s["maintenance_password_unlock"]),
+          true
+        );
+
+        echo '<div id="cdg-maintenance-unlock-sub" class="' . ($s["maintenance_password_unlock"] ? "" : "cdg-disabled") . '">';
+        $this->row(
+          "Show a \"Have a password?\" Link",
+          "A small link on the maintenance page that opens the password box. Turn it off to keep the page clean; the <code>?" . CDG_Core_Site_Access::UNLOCK_VAR . "</code> link still works.",
+          $this->sw("maintenance_unlock_link", (bool) $s["maintenance_unlock_link"]),
+          true
+        );
+        echo "</div>";
 
         $pages = get_pages([
           "post_status" => "publish,private,draft",
