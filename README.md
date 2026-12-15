@@ -2,7 +2,7 @@
 
 WordPress optimizations, security hardening, and agency features for Crawford Design Group client sites.
 
-## Version 1.17.0
+## Version 1.17.1
 
 ### Requirements
 
@@ -298,6 +298,10 @@ Installed sites will see the update within ~12 hours (WordPress's normal update-
 Auto-updates are not enabled by default. If you want a given site to apply releases unattended, an admin can turn on "Enable auto-updates" for CDG Core from that site's Plugins page — this uses WordPress's own fatal-error-protected update path.
 
 ### Changelog
+
+#### 1.17.1
+
+- **Fix: transparent PNGs keep their transparency when converted to WebP, compressed or resized.** On servers without Imagick, PNGs that mark one colour as transparent (common after running them through a PNG optimiser) came out with that colour visible in the WebP, and compressing or resizing them at upload could overwrite the original with an opaque copy. They are now handled with real transparency, and a re-encoded PNG that has lost its transparency is thrown away so the original is kept. Logos and flat graphics whose lossy WebP isn't smaller than the PNG are now also tried as lossless WebP, and the smaller file is used (PHP 8.1+).
 
 #### 1.17.0
 
