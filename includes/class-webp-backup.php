@@ -8,8 +8,9 @@
  * metadata in a site option, and auto-deletes backups older than the
  * configured retention window via a daily cron.
  *
- * The Restore button reads the most recent non-expired backup. Without
- * a valid backup, both the Replace and Restore paths are disabled.
+ * Restore reads every non-expired backup: the newest in full, older ones
+ * for originals the newer ones no longer had. Without a valid backup,
+ * both the Replace and Restore paths are disabled.
  *
  * @package CDG_Core
  * @since 1.10.0
@@ -437,83 +438,106 @@ class CDG_Core_WebP_Backup
     }
 
     /**
-     * Restore originals from a backup zip.
+     * Every backup Restore can read: not expired and still on disk,
+     * newest first.
      *
-     * The zip is assumed to have been created by create_backup_zip() and
-     * therefore mirrors the original uploads directory layout. We extract
-     * every entry on top of the current uploads dir, overwriting any .webp
-     * or broken reference with the original PNG/JPG bytes.
+     * @return array<int, array<string, mixed>>
+     */
+    public function get_usable_backups(): array
+    {
+        $now = time();
+        $out = [];
+        foreach ($this->list_backups() as $b) {
+            if (!is_array($b) || empty($b["path"]) || !is_file($b["path"])) {
+                continue;
+            }
+            if (!empty($b["expires_at"]) && (int) $b["expires_at"] < $now) {
+                continue;
+            }
+            $out[] = $b;
+        }
+        return $out;
+    }
+
+    /**
+     * Extract the next batch of files from a backup zip into uploads.
+     *
+     * The newest backup is extracted in full, over whatever is on disk:
+     * it is the most recent copy of every original. Older backups only
+     * fill gaps: with $fill_only, a file is written only if it is missing
+     * from disk and, when $only is given, listed in it. That is how the
+     * originals deleted by an earlier Replace (and so absent from the
+     * newer backup made before the next Replace) come back.
      *
      * @param string $zip_path Absolute path to the zip
-     * @return array<string, mixed>|WP_Error
+     * @param int $start Index of the first zip entry to look at
+     * @param bool $fill_only Never overwrite; only write missing files
+     * @param array<string, true>|null $only Relative paths to write, or null for all
+     * @param float $deadline microtime(true) to stop at
+     * @return array{next:int, done:bool, written:int, failed:int}|WP_Error
      */
-    public function restore_from_zip(string $zip_path)
+    public function extract_batch(string $zip_path, int $start, bool $fill_only, ?array $only, float $deadline)
     {
         if (!class_exists("ZipArchive")) {
-            return new \WP_Error(
-                "no_zip",
-                "PHP ZipArchive is not available on this server.",
-            );
+            return new \WP_Error("no_zip", "PHP ZipArchive is not available on this server.");
         }
-        if (!file_exists($zip_path)) {
-            return new \WP_Error("not_found", "Backup zip not found.");
-        }
-
-        $upload = wp_get_upload_dir();
-        $basedir = $upload["basedir"];
-
         $zip = new \ZipArchive();
-        $opened = $zip->open($zip_path);
-        if ($opened !== true) {
-            return new \WP_Error(
-                "zip_read_failed",
-                "Could not read backup zip.",
-            );
+        if (!is_file($zip_path) || $zip->open($zip_path) !== true) {
+            return new \WP_Error("zip_read_failed", "Could not read the backup zip " . wp_basename($zip_path) . ".");
         }
 
-        $files = 0;
-        for ($i = 0; $i < $zip->numFiles; $i++) {
+        $basedir = rtrim(wp_get_upload_dir()["basedir"], "/\\");
+        $real_basedir = realpath($basedir);
+        $written = 0;
+        $failed = 0;
+        $i = $start;
+
+        for (; $i < $zip->numFiles; $i++) {
+            if (microtime(true) > $deadline) {
+                break;
+            }
             $stat = $zip->statIndex($i);
             if (!is_array($stat) || empty($stat["name"])) {
                 continue;
             }
-            $rel = $stat["name"];
+            $rel = (string) $stat["name"];
             // Directory entries, absolute paths and ".." are never valid.
-            if (
-                substr($rel, -1) === "/" ||
-                $rel[0] === "/" ||
-                strpos($rel, "..") !== false
-            ) {
+            if (substr($rel, -1) === "/" || $rel[0] === "/" || strpos($rel, "..") !== false) {
+                continue;
+            }
+            if ($only !== null && !isset($only[$rel])) {
                 continue;
             }
             $target = $basedir . "/" . $rel;
+            if ($fill_only && is_file($target) && filesize($target) > 0) {
+                continue;
+            }
+
             $dir = dirname($target);
             // Create the folder first: a month folder can be gone, and
             // realpath() of a missing folder would silently skip the file.
             if (!is_dir($dir)) {
                 wp_mkdir_p($dir);
             }
-            $real_basedir = realpath($basedir);
             $real_dir = realpath($dir);
-            if (
-                $real_basedir === false ||
-                $real_dir === false ||
-                strpos($real_dir, $real_basedir) !== 0
-            ) {
+            if ($real_basedir === false || $real_dir === false || strpos($real_dir, $real_basedir) !== 0) {
                 continue;
             }
+
             $content = $zip->getFromIndex($i);
-            if ($content === false || $content === null) {
+            if (!is_string($content) || @file_put_contents($target, $content) !== strlen($content)) {
+                $failed++;
+                error_log("[CDG Core WebP] Restore could not write $target");
                 continue;
             }
-            @file_put_contents($target, $content);
-            $files++;
+            clearstatcache(true, $target);
+            $written++;
         }
+
+        $done = $i >= $zip->numFiles;
         $zip->close();
 
-        return [
-            "files" => $files,
-        ];
+        return ["next" => $i, "done" => $done, "written" => $written, "failed" => $failed];
     }
 
     /**

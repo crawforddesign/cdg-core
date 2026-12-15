@@ -78,6 +78,7 @@ class CDG_Core_WebP_Bulk
             "start_replace" => "ajax_start_replace",
             "tick_replace" => "ajax_tick_replace",
             "start_restore" => "ajax_start_restore",
+            "tick_restore" => "ajax_tick_restore",
             "preview" => "ajax_preview",
             "start_cleanup" => "ajax_start_cleanup",
             "tick_cleanup" => "ajax_tick_cleanup",
@@ -299,7 +300,8 @@ class CDG_Core_WebP_Bulk
     }
 
     /**
-     * AJAX: restore from the latest backup zip.
+     * AJAX: start restoring from the backups. Runs the first batch and
+     * returns the status; the page keeps calling tick_restore.
      */
     public function ajax_start_restore(): void
     {
@@ -309,22 +311,33 @@ class CDG_Core_WebP_Bulk
             wp_send_json_error(["message" => "forbidden"], 403);
         }
 
-        $backup = new CDG_Core_WebP_Backup();
-        $latest = $backup->get_latest_backup();
-        if ($latest === null) {
-            wp_send_json_error([
-                "message" =>
-                    "No backup available. Cannot restore.",
-            ]);
+        $started = $this->start_restore();
+        if (is_wp_error($started)) {
+            wp_send_json_error(["message" => $started->get_error_message()]);
         }
 
-        $result = $this->run_restore($latest);
+        $this->process_restore_batch();
+        wp_send_json_success($this->get_status());
+    }
 
-        if (is_wp_error($result)) {
-            wp_send_json_error(["message" => $result->get_error_message()]);
+    /**
+     * AJAX: continue a running restore by one batch.
+     */
+    public function ajax_tick_restore(): void
+    {
+        check_ajax_referer("cdg_webp", "nonce");
+
+        if (!$this->current_user_can_run()) {
+            wp_send_json_error(["message" => "forbidden"], 403);
         }
 
-        wp_send_json_success($result);
+        $status = $this->get_status();
+        if (empty($status) || ($status["phase"] ?? null) !== "restoring" || !empty($status["done"])) {
+            wp_send_json_success($status ?: ["done" => true]);
+        }
+
+        $this->process_restore_batch();
+        wp_send_json_success($this->get_status());
     }
 
     /**
@@ -661,6 +674,7 @@ class CDG_Core_WebP_Bulk
             "last_run" => $this->last_run_for_display(),
             "last_replace" => get_option(self::LAST_REPLACE_OPTION, null),
             "backups" => $backups,
+            "restorable" => !empty((new CDG_Core_WebP_Backup())->get_usable_backups()),
         ]);
     }
 
@@ -816,24 +830,40 @@ class CDG_Core_WebP_Bulk
     }
 
     /**
-     * CLI: restore from backup.
+     * CLI: restore from the backups, start to finish.
      */
     public function cli_restore(): void
     {
-        $latest = (new CDG_Core_WebP_Backup())->get_latest_backup();
-        if ($latest === null) {
-            \WP_CLI::error("No backup zip available.");
+        $started = $this->start_restore();
+        if (is_wp_error($started)) {
+            \WP_CLI::error($started->get_error_message());
         }
-        $result = $this->run_restore($latest);
-        if (is_wp_error($result)) {
-            \WP_CLI::error($result->get_error_message());
+
+        do {
+            $this->process_restore_batch();
+            $status = $this->get_status();
+        } while (empty($status["done"]));
+
+        if (!empty($status["error"])) {
+            \WP_CLI::error($status["error"]);
         }
+
         \WP_CLI::success(sprintf(
-            "Restored %d files and %d attachments; reversed %d posts.",
-            $result["files_restored"],
-            $result["attachments_restored"],
-            $result["posts_modified"],
+            "Restored %d files from %d backup(s) and %d attachments; reversed %d posts and %d options/meta values.",
+            $status["files_restored"],
+            count((array) $status["backups"]),
+            $status["attachments_restored"],
+            $status["posts_modified"],
+            $status["meta_modified"],
         ));
+        if ($status["attachments_missing"] || $status["originals_missing"] || $status["files_failed"]) {
+            \WP_CLI::warning(sprintf(
+                "%d image(s) stay WebP and %d leftover original(s) stay deleted: no backup has their original. %d file(s) could not be written.",
+                $status["attachments_missing"],
+                $status["originals_missing"],
+                $status["files_failed"],
+            ));
+        }
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -934,7 +964,7 @@ class CDG_Core_WebP_Bulk
                 $support->process_file($sf, $compress);
             }
             if ($compress && $support->mode_compresses()) {
-                update_post_meta($id, CDG_Core_WebP_Support::COMPRESSED_META, 1);
+                update_post_meta($id, CDG_Core_WebP_Support::COMPRESSED_META, time());
             }
 
             if ($ok) {
@@ -1174,25 +1204,42 @@ class CDG_Core_WebP_Bulk
      */
     private function replace_content_step(array $status): void
     {
-        $support = CDG_Core_WebP_Support::get_instance();
-        if ($support === null) {
+        if (CDG_Core_WebP_Support::get_instance() === null) {
             $status["error"] = "WebP support not loaded.";
             $status["done"] = true;
             $this->set_status($status);
             return;
         }
 
-        $ids = $this->get_replaceable_post_ids((int) ($status["cursor"] ?? 0), self::BATCH_SIZE);
-        if (empty($ids)) {
+        if ($this->rewrite_content_batch($status, false, microtime(true) + 15)) {
             $this->clear_builder_caches();
             $status["step"] = "meta";
             $status["cursor"] = 0;
             $status["total"] = 3;
-            $this->set_status($status);
-            return;
         }
 
-        $deadline = microtime(true) + 15;
+        $this->set_status($status);
+    }
+
+    /**
+     * Rewrite image links in the next batch of posts.
+     *
+     * @param array<string, mixed> $status Job status; cursor and counts are updated
+     * @param bool $reverse Map .webp back to the original format (Restore)
+     * @param float $deadline microtime(true) to stop at
+     * @return bool True when there were no posts left to process
+     */
+    private function rewrite_content_batch(array &$status, bool $reverse, float $deadline): bool
+    {
+        $support = CDG_Core_WebP_Support::get_instance();
+        if ($support === null) {
+            return true;
+        }
+
+        $ids = $this->get_replaceable_post_ids((int) ($status["cursor"] ?? 0), self::BATCH_SIZE);
+        if (empty($ids)) {
+            return true;
+        }
 
         // Rewriting URLs isn't an editorial change — don't spawn a
         // revision for every post.
@@ -1202,15 +1249,15 @@ class CDG_Core_WebP_Bulk
             if (microtime(true) > $deadline) {
                 break;
             }
-            $status["cursor"]++;
-            $status["posts_scanned"]++;
+            $status["cursor"] = (int) ($status["cursor"] ?? 0) + 1;
+            $status["posts_scanned"] = (int) ($status["posts_scanned"] ?? 0) + 1;
 
             $post = get_post($post_id);
             if (!$post || !is_string($post->post_content) || $post->post_content === "") {
                 continue;
             }
 
-            $rewritten = $support->rewrite_urls($post->post_content);
+            $rewritten = $support->rewrite_urls($post->post_content, $reverse);
             if ($rewritten !== $post->post_content) {
                 // wp_update_post() expects slashed data; without this
                 // WordPress strips backslashes out of JSON and shortcodes.
@@ -1218,13 +1265,12 @@ class CDG_Core_WebP_Bulk
                     "ID" => $post_id,
                     "post_content" => wp_slash($rewritten),
                 ]);
-                $status["posts_modified"]++;
+                $status["posts_modified"] = (int) ($status["posts_modified"] ?? 0) + 1;
             }
         }
 
         add_action("post_updated", "wp_save_post_revision", 10, 1);
-
-        $this->set_status($status);
+        return false;
     }
 
     /**
@@ -1242,18 +1288,30 @@ class CDG_Core_WebP_Bulk
      */
     private function replace_meta_step(array $status): void
     {
-        $tables = ["options", "postmeta", "termmeta"];
-        $i = (int) ($status["meta_table"] ?? 0);
-
-        if ($i >= count($tables)) {
+        if ($this->rewrite_meta_step($status, false)) {
             $status["step"] = "attachments";
             $status["cursor"] = 0;
             $status["total"] = $this->count_candidates();
-            $this->set_status($status);
-            return;
+        }
+        $this->set_status($status);
+    }
+
+    /**
+     * Rewrite the next batch of options / post meta / term meta.
+     *
+     * @param array<string, mixed> $status Job status; meta cursor and counts are updated
+     * @param bool $reverse Map .webp back to the original format (Restore)
+     * @return bool True once every table is done
+     */
+    private function rewrite_meta_step(array &$status, bool $reverse): bool
+    {
+        $tables = ["options", "postmeta", "termmeta"];
+        $i = (int) ($status["meta_table"] ?? 0);
+        if ($i >= count($tables)) {
+            return true;
         }
 
-        $r = $this->rewrite_meta_batch($tables[$i], (int) ($status["meta_cursor"] ?? 0), false);
+        $r = $this->rewrite_meta_batch($tables[$i], (int) ($status["meta_cursor"] ?? 0), $reverse);
         if ($r["seen"] === 0) {
             $status["meta_table"] = $i + 1;
             $status["meta_cursor"] = 0;
@@ -1263,7 +1321,7 @@ class CDG_Core_WebP_Bulk
         $status["meta_modified"] = (int) ($status["meta_modified"] ?? 0) + $r["modified"];
         $status["cursor"] = min($i + ($r["seen"] === 0 ? 1 : 0), count($tables));
         $status["total"] = count($tables);
-        $this->set_status($status);
+        return false;
     }
 
     /**
@@ -1417,25 +1475,6 @@ class CDG_Core_WebP_Bulk
             }
         }
         return false;
-    }
-
-    /**
-     * Reverse the options / post meta / term meta rewrites (Restore).
-     *
-     * @return int Rows modified
-     */
-    private function restore_meta(): int
-    {
-        $modified = 0;
-        foreach (["options", "postmeta", "termmeta"] as $table) {
-            $cursor = 0;
-            do {
-                $r = $this->rewrite_meta_batch($table, $cursor, true);
-                $cursor = $r["last"];
-                $modified += $r["modified"];
-            } while ($r["seen"] > 0);
-        }
-        return $modified;
     }
 
     /**
@@ -1975,32 +2014,408 @@ class CDG_Core_WebP_Bulk
         return (bool) $in_terms;
     }
 
-    /**
-     * Point attachments back at leftover originals that Restore just
-     * brought back from the backup.
-     *
-     * @return int Attachments updated
-     */
-    private function restore_original_images(): int
-    {
-        $ids = get_posts([
-            "post_type" => "attachment",
-            "post_status" => "inherit",
-            "meta_key" => self::REMOVED_ORIGINAL_META,
-            "fields" => "ids",
-            "posts_per_page" => -1,
-            "no_found_rows" => true,
-            "suppress_filters" => true,
-        ]);
+    // ─────────────────────────────────────────────────────────────
+    // Restore
+    // ─────────────────────────────────────────────────────────────
 
-        $restored = 0;
-        foreach ($ids as $id) {
-            $name = get_post_meta($id, self::REMOVED_ORIGINAL_META, true);
-            $file = get_attached_file($id);
-            if (!is_string($name) || $name === "" || !is_string($file) || $file === "") {
+    /**
+     * Site option holding the relative paths Restore may take from older
+     * backups (the originals the plugin itself removed).
+     */
+    private const RESTORE_NEEDED_OPTION = "cdg_webp_restore_needed";
+
+    /**
+     * Start a restore job over every usable backup.
+     *
+     * Runs in steps, each in short batches so no request can time out:
+     * files (newest backup in full, then older backups for the originals
+     * the newer ones no longer had), attachments switched back, leftover
+     * originals pointed at again, content links, then settings and meta.
+     *
+     * @return array<string, mixed>|WP_Error The new status
+     */
+    private function start_restore()
+    {
+        $backups = (new CDG_Core_WebP_Backup())->get_usable_backups();
+        if (empty($backups)) {
+            return new \WP_Error("no_backup", "No backup available. Cannot restore.");
+        }
+
+        // Older backups are only searched for originals the plugin removed.
+        delete_option(self::RESTORE_NEEDED_OPTION);
+        if (count($backups) > 1) {
+            update_option(self::RESTORE_NEEDED_OPTION, $this->files_needed_for_restore(), false);
+        }
+
+        $status = [
+            "phase" => "restoring",
+            "step" => "files",
+            "started_at" => time(),
+            // Filenames only: status is sent to the browser.
+            "backups" => array_map(static function ($b): string {
+                return (string) $b["filename"];
+            }, $backups),
+            "newest_backup_at" => (int) ($backups[0]["created_at"] ?? 0),
+            "backup_times" => array_map(static function ($b): int {
+                return (int) ($b["created_at"] ?? 0);
+            }, $backups),
+            "backup_index" => 0,
+            "entry" => 0,
+            "cursor" => 0,
+            "total" => count($backups),
+            "files_restored" => 0,
+            "files_failed" => 0,
+            "attachments_restored" => 0,
+            "attachments_missing" => 0,
+            "originals_restored" => 0,
+            "originals_missing" => 0,
+            "posts_scanned" => 0,
+            "posts_modified" => 0,
+            "meta_modified" => 0,
+            "done" => false,
+            "error" => null,
+        ];
+        $this->set_status($status);
+        return $status;
+    }
+
+    /**
+     * Run one batch of the restore job.
+     *
+     * @return void
+     */
+    private function process_restore_batch(): void
+    {
+        $status = $this->get_status();
+        $deadline = microtime(true) + 15;
+
+        switch ($status["step"] ?? "files") {
+            case "files":
+                $this->restore_files_step($status, $deadline);
+                break;
+            case "attachments":
+                $this->restore_attachments_step($status, $deadline);
+                break;
+            case "originals":
+                $this->restore_originals_step($status, $deadline);
+                break;
+            case "content":
+                if ($this->rewrite_content_batch($status, true, $deadline)) {
+                    $this->clear_builder_caches();
+                    $status["step"] = "meta";
+                    $status["cursor"] = 0;
+                    $status["total"] = 3;
+                }
+                break;
+            default:
+                if ($this->rewrite_meta_step($status, true)) {
+                    $this->finish_restore($status);
+                }
+        }
+
+        $this->set_status($status);
+    }
+
+    /**
+     * Files step: extract the next batch from the current backup.
+     *
+     * @param array<string, mixed> $status
+     * @param float $deadline
+     * @return void
+     */
+    private function restore_files_step(array &$status, float $deadline): void
+    {
+        $names = (array) ($status["backups"] ?? []);
+        $i = (int) ($status["backup_index"] ?? 0);
+
+        if ($i >= count($names)) {
+            delete_option(self::RESTORE_NEEDED_OPTION);
+            $this->clear_compressed_flags_after((int) $status["newest_backup_at"]);
+            $status["step"] = "attachments";
+            $status["cursor"] = 0;
+            $status["total"] = $this->count_with_meta("_cdg_webp_original");
+            return;
+        }
+
+        $path = $this->backup_path((string) $names[$i]);
+        if ($path === null) {
+            // Expired or deleted since the job started: carry on without it.
+            $status["backup_index"] = $i + 1;
+            $status["entry"] = 0;
+            return;
+        }
+
+        $only = null;
+        if ($i > 0) {
+            $only = get_option(self::RESTORE_NEEDED_OPTION, []);
+            $only = is_array($only) ? $only : [];
+        }
+
+        $r = (new CDG_Core_WebP_Backup())->extract_batch(
+            $path,
+            (int) ($status["entry"] ?? 0),
+            $i > 0,
+            $only,
+            $deadline,
+        );
+        if (is_wp_error($r)) {
+            $status["error"] = $r->get_error_message();
+            $status["done"] = true;
+            return;
+        }
+
+        $status["files_restored"] += $r["written"];
+        $status["files_failed"] += $r["failed"];
+        if ($r["done"]) {
+            $status["backup_index"] = $i + 1;
+            $status["entry"] = 0;
+            $status["cursor"] = $i + 1;
+        } else {
+            $status["entry"] = $r["next"];
+        }
+    }
+
+    /**
+     * Absolute path of a usable backup, by filename.
+     *
+     * @param string $filename
+     * @return string|null
+     */
+    private function backup_path(string $filename): ?string
+    {
+        foreach ((new CDG_Core_WebP_Backup())->get_usable_backups() as $b) {
+            if (($b["filename"] ?? "") === $filename) {
+                return (string) $b["path"];
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Relative paths (as stored in a backup zip) of every original the
+     * plugin removed: the files of switched attachments, and the leftover
+     * originals deleted by cleanup.
+     *
+     * @return array<string, true>
+     */
+    private function files_needed_for_restore(): array
+    {
+        global $wpdb;
+        $needed = [];
+        $add = static function (string $dir, string $name) use (&$needed): void {
+            if ($name !== "") {
+                $needed[ltrim(($dir === "." || $dir === "" ? "" : $dir . "/") . wp_basename($name), "/")] = true;
+            }
+        };
+
+        $rows = $wpdb->get_col($wpdb->prepare(
+            "SELECT meta_value FROM {$wpdb->postmeta} WHERE meta_key = %s",
+            "_cdg_webp_original",
+        ));
+        foreach ((array) $rows as $raw) {
+            $orig = maybe_unserialize($raw);
+            if (!is_array($orig) || empty($orig["file"])) {
                 continue;
             }
-            if (!file_exists(trailingslashit(dirname($file)) . $name)) {
+            $file = (string) $orig["file"];
+            $dir = dirname($file);
+            $add($dir, $file);
+            $meta = is_array($orig["meta"] ?? null) ? $orig["meta"] : [];
+            foreach ((array) ($meta["sizes"] ?? []) as $size) {
+                $add($dir, (string) ($size["file"] ?? ""));
+            }
+            $add($dir, (string) ($meta["original_image"] ?? ""));
+        }
+
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT r.meta_value AS name, f.meta_value AS file FROM {$wpdb->postmeta} r
+             JOIN {$wpdb->postmeta} f ON f.post_id = r.post_id AND f.meta_key = '_wp_attached_file'
+             WHERE r.meta_key = %s",
+            self::REMOVED_ORIGINAL_META,
+        ));
+        foreach ((array) $rows as $row) {
+            $add(dirname((string) $row->file), (string) $row->name);
+        }
+
+        return $needed;
+    }
+
+    /**
+     * Drop the "already compressed" flag from images compressed after the
+     * newest backup was made: the backup's copy of those is uncompressed
+     * again. Images compressed before it keep the flag, so the next bulk
+     * run doesn't compress them a second time. (Older flags stored as 1
+     * are always kept.)
+     *
+     * @param int $backup_created_at
+     * @return void
+     */
+    private function clear_compressed_flags_after(int $backup_created_at): void
+    {
+        global $wpdb;
+        $wpdb->query($wpdb->prepare(
+            "DELETE FROM {$wpdb->postmeta} WHERE meta_key = %s AND CAST(meta_value AS UNSIGNED) > %d",
+            CDG_Core_WebP_Support::COMPRESSED_META,
+            $backup_created_at,
+        ));
+        if (function_exists("wp_cache_flush_group")) {
+            wp_cache_flush_group("post_meta");
+        } else {
+            wp_cache_flush();
+        }
+    }
+
+    /**
+     * How many attachments carry a given meta key.
+     *
+     * @param string $key
+     * @return int
+     */
+    private function count_with_meta(string $key): int
+    {
+        global $wpdb;
+        return (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(DISTINCT post_id) FROM {$wpdb->postmeta} WHERE meta_key = %s",
+            $key,
+        ));
+    }
+
+    /**
+     * Attachment IDs with a meta key, lowest first, skipping the first
+     * $offset (the ones that couldn't be restored stay in the set).
+     *
+     * @param string $key
+     * @param int $offset
+     * @return int[]
+     */
+    private function ids_with_meta(string $key, int $offset): array
+    {
+        return array_map("intval", get_posts([
+            "post_type" => "attachment",
+            "post_status" => "inherit",
+            "meta_key" => $key,
+            "fields" => "ids",
+            "posts_per_page" => self::BATCH_SIZE,
+            "offset" => $offset,
+            "orderby" => "ID",
+            "order" => "ASC",
+            "no_found_rows" => true,
+            "suppress_filters" => true,
+        ]));
+    }
+
+    /**
+     * Attachments step: point switched attachments back at their
+     * restored originals. One whose original isn't back stays WebP and
+     * is counted as missing.
+     *
+     * @param array<string, mixed> $status
+     * @param float $deadline
+     * @return void
+     */
+    private function restore_attachments_step(array &$status, float $deadline): void
+    {
+        $ids = $this->ids_with_meta("_cdg_webp_original", (int) $status["attachments_missing"]);
+        if (empty($ids)) {
+            $status["step"] = "originals";
+            $status["cursor"] = 0;
+            $status["total"] = $this->count_with_meta(self::REMOVED_ORIGINAL_META);
+            return;
+        }
+
+        $basedir = trailingslashit(wp_get_upload_dir()["basedir"]);
+        foreach ($ids as $id) {
+            if (microtime(true) > $deadline) {
+                break;
+            }
+            $status["cursor"]++;
+            $orig = get_post_meta($id, "_cdg_webp_original", true);
+            // Only switch back if a backup actually brought the file back.
+            if (!is_array($orig) || empty($orig["file"]) || !file_exists($basedir . $orig["file"])) {
+                $status["attachments_missing"]++;
+                continue;
+            }
+            // Its original may have come from an older backup than the
+            // newest; the compressed flag only holds if that backup's copy
+            // was made after the compression.
+            $flag = (int) get_post_meta($id, CDG_Core_WebP_Support::COMPRESSED_META, true);
+            if ($flag > 1) {
+                $made = $this->backup_time_for((string) $orig["file"], $status);
+                if ($made !== null && $flag > $made) {
+                    delete_post_meta($id, CDG_Core_WebP_Support::COMPRESSED_META);
+                }
+            }
+            update_post_meta($id, "_wp_attached_file", $orig["file"]);
+            $this->set_attachment_mime($id, (string) ($orig["mime"] ?? "image/jpeg"));
+            if (is_array($orig["meta"] ?? null)) {
+                wp_update_attachment_metadata($id, $orig["meta"]);
+            }
+            delete_post_meta($id, "_cdg_webp_original");
+            $status["attachments_restored"]++;
+        }
+    }
+
+    /**
+     * Open backup zips, by filename, for backup_time_for().
+     *
+     * @var array<string, \ZipArchive|false>
+     */
+    private $restore_zips = [];
+
+    /**
+     * When the backup that a restored file came from was made: the newest
+     * backup of the job that contains it.
+     *
+     * @param string $rel Path relative to uploads, as stored in the zip
+     * @param array<string, mixed> $status Restore status
+     * @return int|null Null if no backup of the job has it
+     */
+    private function backup_time_for(string $rel, array $status): ?int
+    {
+        foreach ((array) ($status["backups"] ?? []) as $i => $filename) {
+            if (!array_key_exists($filename, $this->restore_zips)) {
+                $path = $this->backup_path((string) $filename);
+                $zip = new \ZipArchive();
+                $this->restore_zips[$filename] = $path !== null && $zip->open($path) === true ? $zip : false;
+            }
+            $zip = $this->restore_zips[$filename];
+            if ($zip !== false && $zip->locateName(ltrim($rel, "/")) !== false) {
+                return (int) ($status["backup_times"][$i] ?? 0);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Originals step: point attachments back at leftover originals that
+     * a backup brought back.
+     *
+     * @param array<string, mixed> $status
+     * @param float $deadline
+     * @return void
+     */
+    private function restore_originals_step(array &$status, float $deadline): void
+    {
+        $ids = $this->ids_with_meta(self::REMOVED_ORIGINAL_META, (int) $status["originals_missing"]);
+        if (empty($ids)) {
+            $status["step"] = "content";
+            $status["cursor"] = 0;
+            $status["total"] = $this->count_replaceable();
+            return;
+        }
+
+        foreach ($ids as $id) {
+            if (microtime(true) > $deadline) {
+                break;
+            }
+            $status["cursor"]++;
+            $name = get_post_meta($id, self::REMOVED_ORIGINAL_META, true);
+            $file = get_attached_file($id);
+            if (
+                !is_string($name) || $name === "" || !is_string($file) || $file === "" ||
+                !file_exists(trailingslashit(dirname($file)) . $name)
+            ) {
+                $status["originals_missing"]++;
                 continue;
             }
             $meta = wp_get_attachment_metadata($id);
@@ -2009,149 +2424,31 @@ class CDG_Core_WebP_Bulk
                 wp_update_attachment_metadata($id, $meta);
             }
             delete_post_meta($id, self::REMOVED_ORIGINAL_META);
-            $restored++;
+            $status["originals_restored"]++;
         }
-
-        return $restored;
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    // Restore
-    // ─────────────────────────────────────────────────────────────
-
-    /**
-     * Restore originals from a backup zip, then reverse the attachment
-     * and content changes.
-     *
-     * @param array<string, mixed> $backup Backup entry
-     * @return array<string, int>|WP_Error
-     */
-    private function run_restore(array $backup)
-    {
-        $result = (new CDG_Core_WebP_Backup())->restore_from_zip($backup["path"]);
-        if (is_wp_error($result)) {
-            return $result;
-        }
-
-        // The restored originals are uncompressed again.
-        delete_post_meta_by_key(CDG_Core_WebP_Support::COMPRESSED_META);
-
-        $attachments = $this->restore_attachments();
-        $this->restore_original_images();
-        $content = $this->restore_content();
-        $meta = $this->restore_meta();
-
-        $summary = [
-            "files_restored" => (int) ($result["files"] ?? 0),
-            "attachments_restored" => $attachments,
-            "posts_modified" => (int) ($content["posts_modified"] ?? 0),
-            "meta_modified" => $meta,
-        ];
-        update_option(self::LAST_REPLACE_OPTION, $summary + ["restored_at" => time()]);
-
-        return $summary;
     }
 
     /**
-     * Point switched attachments back at their restored originals.
+     * Mark the restore finished and record its summary.
      *
-     * @return int Attachments restored
+     * @param array<string, mixed> $status
+     * @return void
      */
-    private function restore_attachments(): int
+    private function finish_restore(array &$status): void
     {
-        $ids = get_posts([
-            "post_type" => "attachment",
-            "post_status" => "inherit",
-            "meta_key" => "_cdg_webp_original",
-            "fields" => "ids",
-            "posts_per_page" => -1,
-            "no_found_rows" => true,
-            "suppress_filters" => true,
-        ]);
-
-        $basedir = trailingslashit(wp_get_upload_dir()["basedir"]);
-        $restored = 0;
-
-        foreach ($ids as $id) {
-            $orig = get_post_meta($id, "_cdg_webp_original", true);
-            if (!is_array($orig) || empty($orig["file"])) {
-                continue;
-            }
-            // Only switch back if the backup actually brought the file back.
-            if (!file_exists($basedir . $orig["file"])) {
-                continue;
-            }
-            update_post_meta($id, "_wp_attached_file", $orig["file"]);
-            $this->set_attachment_mime($id, (string) ($orig["mime"] ?? "image/jpeg"));
-            if (is_array($orig["meta"] ?? null)) {
-                wp_update_attachment_metadata($id, $orig["meta"]);
-            }
-            delete_post_meta($id, "_cdg_webp_original");
-            $restored++;
-        }
-
-        return $restored;
-    }
-
-    /**
-     * Reverse the content rewrites after a restore: .webp URLs go back to
-     * the original format wherever the original exists again.
-     *
-     * @return array{posts_scanned:int, posts_modified:int}
-     */
-    private function restore_content(): array
-    {
-        $support = CDG_Core_WebP_Support::get_instance();
-
-        $status = [
-            "phase" => "restoring",
-            "cursor" => 0,
-            "total" => $this->count_replaceable(),
-            "posts_scanned" => 0,
-            "posts_modified" => 0,
-            "done" => false,
-        ];
-        $this->set_status($status);
-
-        $scanned = 0;
-        $modified = 0;
-        $cursor = 0;
-
-        if ($support !== null) {
-            remove_action("post_updated", "wp_save_post_revision");
-            do {
-                $ids = $this->get_replaceable_post_ids($cursor, self::BATCH_SIZE);
-                foreach ($ids as $post_id) {
-                    $scanned++;
-                    $cursor++;
-                    $post = get_post($post_id);
-                    if (!$post || !is_string($post->post_content) || $post->post_content === "") {
-                        continue;
-                    }
-                    $rewritten = $support->rewrite_urls($post->post_content, true);
-                    if ($rewritten !== $post->post_content) {
-                        wp_update_post([
-                            "ID" => $post_id,
-                            "post_content" => wp_slash($rewritten),
-                        ]);
-                        $modified++;
-                    }
-                }
-            } while (count($ids) === self::BATCH_SIZE);
-            add_action("post_updated", "wp_save_post_revision", 10, 1);
-
-            $this->clear_builder_caches();
-        }
-
         $status["done"] = true;
-        $status["posts_scanned"] = $scanned;
-        $status["posts_modified"] = $modified;
-        $this->set_status($status);
-
-        return [
-            "posts_scanned" => $scanned,
-            "posts_modified" => $modified,
-        ];
+        $status["phase"] = "restoring";
+        update_option(self::LAST_REPLACE_OPTION, [
+            "files_restored" => (int) $status["files_restored"],
+            "files_failed" => (int) $status["files_failed"],
+            "attachments_restored" => (int) $status["attachments_restored"],
+            "attachments_missing" => (int) $status["attachments_missing"],
+            "originals_missing" => (int) $status["originals_missing"],
+            "posts_modified" => (int) $status["posts_modified"],
+            "meta_modified" => (int) $status["meta_modified"],
+            "backups_used" => count((array) $status["backups"]),
+            "restored_at" => time(),
+        ]);
     }
 
     // ─────────────────────────────────────────────────────────────

@@ -4119,7 +4119,7 @@ class CDG_Core_Admin
         );
         $this->guide_item(
           "How to undo it",
-          "Click <strong>Restore from backup</strong>. The plugin puts your original files back and switches every link back. Restore works while the backup still exists, and it cannot bring back images you added after you made the backup."
+          "Click <strong>Restore from backup</strong> and keep the page open until it says <strong>Finished</strong>. The plugin puts your original files back from every backup it still has and switches every link back. An image whose original is in none of them (because those backups expired, or it was added after your last backup) stays WebP, and the result tells you how many."
         );
         echo "</div>";
 

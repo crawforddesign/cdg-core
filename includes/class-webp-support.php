@@ -27,7 +27,9 @@ declare(strict_types=1);
 class CDG_Core_WebP_Support
 {
     /**
-     * Post meta flag marking an attachment as already compressed.
+     * Post meta flag marking an attachment as already compressed. The
+     * value is when it was compressed (Unix time; 1 on older sites), so
+     * Restore can tell which flags its backup predates.
      */
     public const COMPRESSED_META = "_cdg_img_compressed";
 
@@ -302,7 +304,7 @@ class CDG_Core_WebP_Support
         }
 
         if ($compress && $full_ok && $attachment_id) {
-            update_post_meta($attachment_id, self::COMPRESSED_META, 1);
+            update_post_meta($attachment_id, self::COMPRESSED_META, time());
         }
 
         return $metadata;
@@ -646,7 +648,9 @@ class CDG_Core_WebP_Support
                 if (!$reverse) {
                     return $this->path_exists($stem . "webp") ? $base . "webp" : $m[0];
                 }
-                foreach (["jpg", "jpeg", "png"] as $candidate) {
+                // Uppercase too: most servers treat photo.JPG and photo.jpg
+                // as different files.
+                foreach (["jpg", "jpeg", "png", "JPG", "JPEG", "PNG"] as $candidate) {
                     if ($this->path_exists($stem . $candidate)) {
                         return $base . $candidate;
                     }

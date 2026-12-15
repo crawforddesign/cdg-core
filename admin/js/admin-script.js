@@ -1120,6 +1120,7 @@
         var st = info.status || {};
         var bulkRunning = st.phase === "converting" && !st.done;
         var replRunning = st.phase === "replacing" && !st.done;
+        var restRunning = st.phase === "restoring" && !st.done;
 
         btn("bulk").textContent = bulkRunning ? "Resume" : (MODE_LABEL[info.mode] || MODE_LABEL.convert);
         btn("replace").textContent = replRunning ? "Resume replace" : "Replace originals";
@@ -1131,7 +1132,8 @@
         btn("bulk").disabled = !info.enabled || busy;
         btn("backup").disabled = !info.enabled || busy;
         btn("replace").disabled = busy || !info.enabled || (!info.fresh_backup && !replRunning);
-        btn("restore").disabled = busy || !info.backups.length;
+        btn("restore").textContent = restRunning ? "Resume restore" : "Restore from backup";
+        btn("restore").disabled = busy || (!info.restorable && !restRunning);
 
         ["convert", "replace", "cleanup"].forEach(function (k) {
           var pb = btn("preview-" + k);
@@ -1210,8 +1212,7 @@
         var lr = info.last_replace;
         if (lr && !(st.phase === "replacing" && !st.done)) {
           if (lr.restored_at) {
-            msg("replace", "Restored " + when(lr.restored_at) + ": " + plural(lr.files_restored || 0, "file") +
-              " and " + plural(lr.attachments_restored || 0, "image") + " put back.", "", true);
+            msg("replace", "Restored " + when(lr.restored_at) + ": " + restoreLine(lr), lr.attachments_missing ? "error" : "", true);
           } else if (lr.finished_at) {
             msg("replace", "Last replace " + when(lr.finished_at) + ": " + plural(lr.posts_modified || 0, "post") +
               " updated, " + plural(lr.attachments_switched || 0, "image") + " switched, " +
@@ -1230,6 +1231,9 @@
         }
         if (st.phase === "replacing" && !st.done) {
           msg("replace", "A replace job was interrupted. Click Resume replace to finish it.", "error", true);
+        }
+        if (st.phase === "restoring" && !st.done) {
+          msg("replace", "A restore was interrupted. Click Resume restore to finish it.", "error", true);
         }
         syncButtons();
       }
@@ -1306,6 +1310,63 @@
           bar("replace", null);
           msg("replace", e.message, "error");
           if (e.data && e.data.missing) reviewMissing(e.data);
+        }).then(function () { setBusy(false); return refresh(); });
+      }
+
+      // What a finished restore did, including what it could not bring back.
+      function restoreLine(r) {
+        var text = plural(r.files_restored || 0, "file") + " put back" +
+          ((r.backups_used || (r.backups || []).length) > 1 ? " from " + (r.backups_used || r.backups.length) + " backups" : "") + ", " +
+          plural(r.attachments_restored || 0, "image") + " switched back, " +
+          plural(r.posts_modified || 0, "page or layout", "pages or layouts") + " updated.";
+        if (r.attachments_missing || r.originals_missing) {
+          text += " " + plural(r.attachments_missing || 0, "image") + " stayed WebP" +
+            (r.originals_missing ? " and " + plural(r.originals_missing, "leftover original") + " stayed deleted" : "") +
+            ": no backup has their original file (it was deleted before the oldest backup still kept, or that backup expired).";
+        }
+        if (r.files_failed) {
+          text += " " + plural(r.files_failed, "file") + " could not be written. Check folder permissions and disk space, then restore again.";
+        }
+        return text;
+      }
+
+      function restoreProgress(st) {
+        if (st.step === "files") {
+          return "Putting files back from backup " + Math.min((st.backup_index || 0) + 1, (st.backups || []).length) +
+            " of " + (st.backups || []).length + " (" + plural(st.files_restored || 0, "file") + " so far)";
+        }
+        if (st.step === "attachments") {
+          return "Switching images back: " + (st.cursor || 0) + " of " + (st.total || 0);
+        }
+        if (st.step === "originals") {
+          return "Reconnecting leftover originals: " + (st.cursor || 0) + " of " + (st.total || 0);
+        }
+        if (st.step === "content") {
+          return "Updating content: " + (st.cursor || 0) + " of " + (st.total || 0) + " posts (" + (st.posts_modified || 0) + " changed)";
+        }
+        return "Updating settings and custom fields (" + (st.meta_modified || 0) + " changed)";
+      }
+
+      function runRestore(resume) {
+        setBusy(true, "restore");
+        msg("replace", "", "");
+        bar("replace", 0, 1);
+        var step = function (st) {
+          bar("replace", st.cursor || 0, st.total || 0);
+          msg("replace", "Restoring\u2026 " + restoreProgress(st) + ". Do not close this page.", "");
+          if (st.error) throw new Error(st.error);
+          return st;
+        };
+        return post(resume ? "tick_restore" : "start_restore").then(step).then(function loop(st) {
+          if (st.done) return st;
+          return post("tick_restore").then(step).then(loop);
+        }).then(function (st) {
+          bar("replace", 1, 1);
+          msg("replace", "Finished. " + restoreLine(st) + " Purge your page cache so visitors get the restored pages.",
+            st.attachments_missing || st.files_failed ? "error" : "ok");
+        }).catch(function (e) {
+          bar("replace", null);
+          msg("replace", e.message, "error");
         }).then(function () { setBusy(false); return refresh(); });
       }
 
@@ -1453,21 +1514,16 @@
             }).then(function (ok) { if (ok) runCleanup(false); });
           }
         } else if (act === "restore") {
+          if (st.phase === "restoring" && !st.done) {
+            runRestore(true);
+            return;
+          }
           window.cdgConfirm({
-            title: "Restore originals from the latest backup?",
-            body: "Original files are put back and image links are switched back to them.",
+            title: "Restore originals from your backups?",
+            body: "Original files are put back from your backups and image links are switched back to them. Images whose original is in no backup stay WebP.",
             confirmLabel: "Restore"
           }).then(function (ok) {
-            if (!ok) return;
-            setBusy(true);
-            msg("replace", "Restoring… do not close this page.", "");
-            post("start_restore").then(function (r) {
-              msg("replace", "Restored " + plural(r.files_restored, "file") + ", " +
-                plural(r.attachments_restored, "image") + " and " + plural(r.posts_modified, "post") +
-                ". Purge your page cache so visitors get the restored pages.", "ok");
-            }).catch(function (e) {
-              msg("replace", e.message, "error");
-            }).then(function () { setBusy(false); return refresh(); });
+            if (ok) runRestore(false);
           });
         }
       });

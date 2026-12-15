@@ -2,7 +2,7 @@
 
 WordPress optimizations, security hardening, and agency features for Crawford Design Group client sites.
 
-## Version 1.17.1
+## Version 1.17.2
 
 ### Requirements
 
@@ -298,6 +298,13 @@ Installed sites will see the update within ~12 hours (WordPress's normal update-
 Auto-updates are not enabled by default. If you want a given site to apply releases unattended, an admin can turn on "Enable auto-updates" for CDG Core from that site's Plugins page — this uses WordPress's own fatal-error-protected update path.
 
 ### Changelog
+
+#### 1.17.2
+
+- **Fix: Restore from backup now brings back everything it can.** It used to read only the newest backup, so after a second Replace (which needs a fresh backup, made once the first round's originals were already gone) the first round's images stayed WebP. Restore now reads every backup that hasn't expired: the newest in full, and older ones for originals the plugin deleted. It runs in short batches like Replace, so large libraries can't time out, and an interrupted restore can be resumed with *Resume restore*. `wp cdg webp restore` runs the same job.
+- **Restore says what it couldn't do.** The result lists how many images stayed WebP and how many leftover originals stayed deleted because no backup has their original, and any file that could not be written.
+- **Fix: restored images are no longer compressed twice.** The "already compressed" flag now records when each image was compressed, and Restore only clears it when the copy it put back is older than that compression.
+- **Fix:** links to uppercase `.JPG`/`.PNG` originals are switched back too, and the Restore button is disabled when no usable backup is left.
 
 #### 1.17.1
 
