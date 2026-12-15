@@ -757,6 +757,18 @@ class CDG_Core_WebP_Support
             return false;
         }
 
+        // A PNG that is only a little too wide can come out larger after
+        // scaling (smooth, mostly-transparent images compress very well at
+        // full size). In that case keep the original — a slightly large
+        // file beats a bigger one. Genuinely oversized images are always
+        // resized.
+        $is_png = (bool) preg_match('/\.png$/i', $path);
+        $guard = $is_png && (int) $info[0] <= (int) ceil($max * 1.5);
+
+        if ($this->needs_own_gd_png($path)) {
+            return $this->rewrite_png_with_gd($path, $max, $guard);
+        }
+
         $editor = wp_get_image_editor($path);
         if (is_wp_error($editor)) {
             error_log("[CDG Core WebP] Resize failed for $path: " . $editor->get_error_message());
@@ -774,14 +786,6 @@ class CDG_Core_WebP_Support
             error_log("[CDG Core WebP] Resize failed for $path: " . $resized->get_error_message());
             return false;
         }
-
-        // A PNG that is only a little too wide can come out larger after
-        // scaling (smooth, mostly-transparent images compress very well at
-        // full size). In that case keep the original — a slightly large
-        // file beats a bigger one. Genuinely oversized images are always
-        // resized.
-        $is_png = (bool) preg_match('/\.png$/i', $path);
-        $guard = $is_png && (int) $info[0] <= (int) ceil($max * 1.5);
 
         return $this->save_editor($editor, $path, $guard);
     }
@@ -802,14 +806,18 @@ class CDG_Core_WebP_Support
      */
     public function compress_file(string $path, int $quality): bool
     {
-        $editor = wp_get_image_editor($path);
-        if (is_wp_error($editor)) {
-            error_log("[CDG Core WebP] Compress failed for $path: " . $editor->get_error_message());
-            return false;
-        }
+        if ($this->needs_own_gd_png($path)) {
+            $ok = $this->rewrite_png_with_gd($path, 0, true);
+        } else {
+            $editor = wp_get_image_editor($path);
+            if (is_wp_error($editor)) {
+                error_log("[CDG Core WebP] Compress failed for $path: " . $editor->get_error_message());
+                return false;
+            }
 
-        $editor->set_quality($quality);
-        $ok = $this->save_editor($editor, $path, true);
+            $editor->set_quality($quality);
+            $ok = $this->save_editor($editor, $path, true);
+        }
 
         // Keep the WebP sibling's mtime in step so a later bulk run does
         // not regenerate it from the already-compressed original.
@@ -840,9 +848,35 @@ class CDG_Core_WebP_Support
             return false;
         }
 
-        $tmp_path = $saved["path"];
+        return $this->replace_with_temp($saved["path"], $path, $only_if_smaller);
+    }
+
+    /**
+     * Swap a freshly written temp file in over $path, unless it is not
+     * smaller (when asked) or it lost the original's transparency. In
+     * both of those cases the original is kept and the temp file removed.
+     *
+     * @param string $tmp_path Temp file written next to $path
+     * @param string $path Destination (also the source)
+     * @param bool $only_if_smaller Discard the result if it isn't smaller
+     * @return bool True if $path is now in a good state
+     */
+    private function replace_with_temp(string $tmp_path, string $path, bool $only_if_smaller): bool
+    {
+        clearstatcache(true, $tmp_path);
         if ($only_if_smaller && filesize($tmp_path) >= filesize($path)) {
             @unlink($tmp_path);
+            return true;
+        }
+
+        // Never let a re-encode turn a transparent PNG opaque: that would
+        // overwrite the only copy of the image with a broken one.
+        if (
+            $this->png_transparency($path) !== null &&
+            $this->png_transparency($tmp_path) === null
+        ) {
+            @unlink($tmp_path);
+            error_log("[CDG Core WebP] Kept original $path: re-encoding dropped its transparency");
             return true;
         }
 
@@ -856,6 +890,43 @@ class CDG_Core_WebP_Support
     }
 
     /**
+     * Resize and/or re-save a PNG in place with GD directly, keeping its
+     * transparency. Used instead of WordPress's GD editor for colour-key
+     * PNGs, whose transparency that editor silently drops.
+     *
+     * @param string $path Absolute path to a PNG
+     * @param int $max Max width in px; 0 to keep the size
+     * @param bool $only_if_smaller Discard the result if it isn't smaller
+     * @return bool True if $path is now in a good state
+     */
+    private function rewrite_png_with_gd(string $path, int $max, bool $only_if_smaller): bool
+    {
+        $img = $this->gd_load_png($path);
+        if ($img === null) {
+            error_log("[CDG Core WebP] Could not load $path with GD");
+            return false;
+        }
+
+        $w = imagesx($img);
+        $h = imagesy($img);
+        if ($max > 0 && $w > $max) {
+            $nh = max(1, (int) round($h * $max / $w));
+            $dst = wp_imagecreatetruecolor($max, $nh);
+            imagecopyresampled($dst, $img, 0, 0, 0, 0, $max, $nh, $w, $h);
+            $img = $dst;
+        }
+
+        $tmp = dirname($path) . "/" . wp_basename($path, "." . pathinfo($path, PATHINFO_EXTENSION)) . "-cdgtmp.png";
+        if (!@imagepng($img, $tmp, 9) || !$this->webp_exists($tmp)) {
+            @unlink($tmp);
+            error_log("[CDG Core WebP] Could not write temp file for $path");
+            return false;
+        }
+
+        return $this->replace_with_temp($tmp, $path, $only_if_smaller);
+    }
+
+    /**
      * Convert a file on disk to WebP, writing a sibling.
      *
      * If the input is `photo.jpg`, writes `photo.webp` next to it. Original
@@ -865,7 +936,13 @@ class CDG_Core_WebP_Support
      *
      * Uses WordPress's own image editor (so EXIF orientation, alpha and
      * the Imagick-vs-GD choice behave exactly like core), with a direct GD
-     * fallback for the cases the GD editor can't handle (palette PNGs).
+     * fallback for the cases the GD editor can't handle (palette and
+     * colour-key PNGs).
+     *
+     * PNGs whose lossy WebP comes out no smaller than the PNG itself
+     * (logos, icons, flat graphics on a transparent background) are also
+     * encoded losslessly, and the smaller WebP wins. Lossless also avoids
+     * the colour fringing lossy WebP puts around hard transparent edges.
      *
      * @param string $path Absolute filesystem path to a PNG/JPG file
      * @param int $quality 1-100
@@ -896,14 +973,19 @@ class CDG_Core_WebP_Support
 
         $tmp = dirname($webp_path) . "/" . wp_basename($webp_path, ".webp") . "-cdgtmp.webp";
         // WordPress's GD editor "succeeds" on palette PNGs while writing a
-        // 0-byte file, so send those straight to our own GD routine.
+        // 0-byte file, and turns colour-key transparency opaque, so send
+        // those straight to our own GD routine.
         $ok = false;
-        if (!(self::detect_engine() === "gd" && $this->is_palette_png($path))) {
+        if (!$this->needs_own_gd_png($path)) {
             $ok = $this->convert_with_editor($path, $tmp, $quality);
         }
         if (!$ok && function_exists("imagewebp")) {
             @unlink($tmp);
             $ok = $this->convert_with_gd($path, $tmp, $quality);
+        }
+
+        if ($ok) {
+            $this->maybe_use_lossless($path, $tmp);
         }
 
         if ($ok && $this->webp_exists($tmp) && @rename($tmp, $webp_path)) {
@@ -956,16 +1038,75 @@ class CDG_Core_WebP_Support
     }
 
     /**
-     * Is this an indexed-colour (palette) PNG? Reads the colour-type byte
-     * of the PNG header.
+     * How a PNG declares transparency, read from its header chunks.
+     *
+     * - "alpha":   an alpha channel (RGBA or grey + alpha)
+     * - "palette": an indexed PNG with a tRNS chunk
+     * - "key":     an RGB or grey PNG whose tRNS chunk marks one colour as
+     *              transparent (common output of PNG optimisers)
+     *
+     * @param string $path Absolute path
+     * @return string|null Null for non-PNGs and opaque PNGs
+     */
+    private function png_transparency(string $path): ?string
+    {
+        if (!preg_match('/\.png$/i', $path)) {
+            return null;
+        }
+        $fh = @fopen($path, "rb");
+        if (!$fh) {
+            return null;
+        }
+        $type = null;
+        if (fread($fh, 8) === "\x89PNG\r\n\x1a\n") {
+            $color = -1;
+            // tRNS must come before the first IDAT, so stop there.
+            while (($head = fread($fh, 8)) !== false && strlen($head) === 8) {
+                $len = unpack("N", substr($head, 0, 4))[1];
+                $name = substr($head, 4, 4);
+                if ($name === "IHDR") {
+                    $ihdr = fread($fh, $len);
+                    $color = strlen((string) $ihdr) >= 10 ? ord($ihdr[9]) : -1;
+                    if ($color === 4 || $color === 6) {
+                        $type = "alpha";
+                        break;
+                    }
+                    fseek($fh, 4, SEEK_CUR);
+                    continue;
+                }
+                if ($name === "tRNS") {
+                    $type = $color === 3 ? "palette" : ($color === 0 || $color === 2 ? "key" : null);
+                    break;
+                }
+                if ($name === "IDAT" || $name === "IEND" || $len > 0x7fffffff) {
+                    break;
+                }
+                fseek($fh, $len + 4, SEEK_CUR);
+            }
+        }
+        fclose($fh);
+        return $type;
+    }
+
+    /**
+     * Should this PNG bypass WordPress's image editor for our own GD code?
+     *
+     * Only on GD servers, and only for PNGs the GD editor mishandles:
+     * palette PNGs (it writes a 0-byte WebP) and colour-key PNGs (it reads
+     * the transparent colour as a flag that imagewebp() and its own PNG
+     * re-save both ignore, so the hidden colour shows up). Imagick reads
+     * both correctly.
      *
      * @param string $path Absolute path
      * @return bool
      */
-    private function is_palette_png(string $path): bool
+    private function needs_own_gd_png(string $path): bool
     {
-        if (!preg_match('/\.png$/i', $path)) {
+        if (self::detect_engine() !== "gd" || !function_exists("imagecreatefromstring")) {
             return false;
+        }
+        if ($this->png_transparency($path) === "key") {
+            return true;
         }
         $h = @file_get_contents($path, false, null, 0, 26);
         return is_string($h) && strlen($h) === 26 &&
@@ -973,11 +1114,88 @@ class CDG_Core_WebP_Support
     }
 
     /**
+     * Load a PNG with GD as a true-colour image with real per-pixel alpha.
+     *
+     * GD keeps palette and colour-key transparency as a "transparent
+     * colour" flag that imagewebp(), imagepng() of a true-colour image
+     * and imagecopyresampled() all ignore. This turns it into alpha.
+     *
+     * @param string $path Absolute path to a PNG
+     * @return \GdImage|resource|null
+     */
+    private function gd_load_png(string $path)
+    {
+        $bytes = @file_get_contents($path);
+        $img = $bytes === false ? false : @imagecreatefromstring($bytes);
+        if ($img === false) {
+            return null;
+        }
+
+        // Palette -> true colour carries the transparent index over as alpha.
+        if (!imageistruecolor($img) && function_exists("imagepalettetotruecolor")) {
+            imagepalettetotruecolor($img);
+        }
+
+        // True colour with a colour key: imagecopy() skips pixels of the
+        // source's transparent colour, so copying onto a fully transparent
+        // canvas leaves exactly those pixels clear.
+        if (imageistruecolor($img) && imagecolortransparent($img) >= 0) {
+            $w = imagesx($img);
+            $h = imagesy($img);
+            $canvas = imagecreatetruecolor($w, $h);
+            imagealphablending($canvas, false);
+            imagefill($canvas, 0, 0, imagecolorallocatealpha($canvas, 0, 0, 0, 127));
+            imagecopy($canvas, $img, 0, 0, 0, 0, $w, $h);
+            $img = $canvas;
+        }
+
+        imagealphablending($img, false);
+        imagesavealpha($img, true);
+        return $img;
+    }
+
+    /**
+     * For a PNG whose lossy WebP is no smaller than the PNG, try a
+     * lossless WebP and keep it in $tmp if it is smaller than the lossy
+     * one. Needs GD with lossless WebP (PHP 8.1+); otherwise a no-op.
+     *
+     * @param string $src Source PNG path
+     * @param string $tmp The lossy WebP just written; may be replaced
+     * @return void
+     */
+    private function maybe_use_lossless(string $src, string $tmp): void
+    {
+        if (
+            !preg_match('/\.png$/i', $src) ||
+            !defined("IMG_WEBP_LOSSLESS") ||
+            !function_exists("imagewebp")
+        ) {
+            return;
+        }
+        clearstatcache(true, $tmp);
+        $lossy = (int) filesize($tmp);
+        if ($lossy < (int) filesize($src)) {
+            return;
+        }
+
+        $alt = substr($tmp, 0, -5) . "-ll.webp";
+        if (
+            $this->convert_with_gd($src, $alt, IMG_WEBP_LOSSLESS) &&
+            (int) filesize($alt) < $lossy &&
+            @rename($alt, $tmp)
+        ) {
+            clearstatcache(true, $tmp);
+            return;
+        }
+        @unlink($alt);
+    }
+
+    /**
      * Convert with GD directly.
      *
      * @param string $src Source file path
      * @param string $dst Destination file path
-     * @param int $quality Quality 1-100
+     * @param int $quality Quality 1-100, or IMG_WEBP_LOSSLESS
      * @return bool
      */
     private function convert_with_gd(string $src, string $dst, int $quality): bool
@@ -985,25 +1203,22 @@ class CDG_Core_WebP_Support
         if (!function_exists("imagecreatefromstring")) {
             return false;
         }
-        $bytes = @file_get_contents($src);
-        if ($bytes === false) {
-            return false;
-        }
-        $img = @imagecreatefromstring($bytes);
-        if ($img === false) {
-            return false;
-        }
 
-        // imagewebp() rejects palette images.
-        if (function_exists("imagepalettetotruecolor") && !imageistruecolor($img)) {
-            imagepalettetotruecolor($img);
-        }
-
-        $is_png = (bool) preg_match('/\.png$/i', $src);
-        if ($is_png) {
-            imagesavealpha($img, true);
-            imagealphablending($img, true);
+        if (preg_match('/\.png$/i', $src)) {
+            $img = $this->gd_load_png($src);
+            if ($img === null) {
+                return false;
+            }
         } else {
+            $bytes = @file_get_contents($src);
+            $img = $bytes === false ? false : @imagecreatefromstring($bytes);
+            if ($img === false) {
+                return false;
+            }
+            if (!imageistruecolor($img) && function_exists("imagepalettetotruecolor")) {
+                imagepalettetotruecolor($img);
+            }
+
             // Apply EXIF orientation, which WebP can't carry.
             if (function_exists("exif_read_data")) {
                 $exif = @exif_read_data($src);
@@ -1012,7 +1227,6 @@ class CDG_Core_WebP_Support
                 if (isset($angles[$orientation])) {
                     $rotated = imagerotate($img, $angles[$orientation], 0);
                     if ($rotated !== false) {
-                        imagedestroy($img);
                         $img = $rotated;
                     }
                 }
@@ -1023,12 +1237,11 @@ class CDG_Core_WebP_Support
             $canvas = imagecreatetruecolor($w, $h);
             imagefilledrectangle($canvas, 0, 0, $w, $h, imagecolorallocate($canvas, 255, 255, 255));
             imagecopy($canvas, $img, 0, 0, 0, 0, $w, $h);
-            imagedestroy($img);
             $img = $canvas;
         }
 
-        $ok = imagewebp($img, $dst, $quality);
-        imagedestroy($img);
+        $ok = @imagewebp($img, $dst, $quality);
+        clearstatcache(true, $dst);
 
         return (bool) $ok && $this->webp_exists($dst);
     }
