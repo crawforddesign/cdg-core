@@ -40,7 +40,7 @@ class CDG_Core_Security_Audit
     {
         $this->plugin = $plugin;
 
-        add_action('admin_menu', [$this, 'register_menu'], 12); // Core submenu order: Redirects, Autoload, Security Audit
+        add_action('admin_menu', [$this, 'register_menu'], 12); // Core submenu order: Autoload, Security Audit
         add_action('wp_login',   [$this, 'record_last_login'], 10, 2);
         add_action('admin_post_' . self::POST_ACTION, [$this, 'handle_rerun']);
     }

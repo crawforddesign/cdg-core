@@ -21,7 +21,8 @@
  * for the three signals — configured Agency Email match, the hard-coded
  * default support@crawforddesigngp.com, or the cdgsupport username) is
  * automatically switched to WordPress's native Administrator role — not a
- * lookalike clone — on login, registration, and profile edits, replacing
+ * lookalike clone — when an administrator creates the account or edits its
+ * profile, and on login once it has been Administrator before, replacing
  * whatever role it had. A cloned role (as Agency used to be, pre-1.9.6)
  * can carry every one of Administrator's WordPress *capabilities* and
  * still be invisible to a third-party plugin that gates its own admin UI
@@ -126,6 +127,13 @@ class CDG_Core_Roles
         'subscriber',
     ];
 
+    /**
+     * Set on an Agency account once it has legitimately been Administrator,
+     * so a login can restore the role. Matching the email or username alone
+     * isn't proof: on a site with open registration anyone can claim those.
+     */
+    private const AGENCY_CONFIRMED_META = '_cdg_agency_confirmed';
+
     /** Default value for the "Agency Email" setting. */
     public const DEFAULT_AGENCY_EMAIL = 'support@crawforddesigngp.com';
 
@@ -157,6 +165,22 @@ class CDG_Core_Roles
         add_action('wp_login', [$this, 'sync_agency_role_on_login'], 10, 2);
         add_action('user_register', [$this, 'sync_agency_role_on_register']);
         add_action('profile_update', [$this, 'sync_agency_role_on_update']);
+
+        // Manager holds manage_options but not promote_users. Without this it
+        // could open registration with Administrator as the default role.
+        add_filter('pre_update_option_default_role', [$this, 'protect_default_role'], 10, 2);
+    }
+
+    /**
+     * Keep the current default role unless the user may assign roles.
+     *
+     * @param mixed $value
+     * @param mixed $old_value
+     * @return mixed
+     */
+    public function protect_default_role($value, $old_value)
+    {
+        return is_user_logged_in() && !current_user_can('promote_users') ? $old_value : $value;
     }
 
     /**
@@ -323,8 +347,13 @@ class CDG_Core_Roles
      * Custom Roles" is on — the visibility bypass in is_agency_user() runs
      * unconditionally, but automatically rewriting a user's role is a
      * role-management concern that should stay gated on the Roles feature.
+     *
+     * The role is only given when the change was made by someone allowed to
+     * assign roles ($trusted), or to an account confirmed earlier. Otherwise
+     * a visitor could register as "cdgsupport", or a customer could change
+     * their own email on a front-end account page, and become Administrator.
      */
-    private function sync_agency_role(int $user_id): void
+    private function sync_agency_role(int $user_id, bool $trusted): void
     {
         if (!$this->plugin->get_setting('enable_custom_roles')) {
             return;
@@ -336,12 +365,29 @@ class CDG_Core_Roles
         }
 
         if (!self::is_agency_user($user, $this->plugin)) {
+            delete_user_meta($user_id, self::AGENCY_CONFIRMED_META);
+            return;
+        }
+
+        $is_admin = in_array('administrator', (array) $user->roles, true);
+
+        if (!$is_admin && !$trusted && !get_user_meta($user_id, self::AGENCY_CONFIRMED_META, true)) {
             return;
         }
 
         if ($user->roles !== ['administrator']) {
             $user->set_role('administrator');
         }
+        update_user_meta($user_id, self::AGENCY_CONFIRMED_META, 1);
+    }
+
+    /**
+     * Is this account being created or edited by someone who could assign
+     * the Administrator role by hand anyway?
+     */
+    private static function actor_can_assign_roles(): bool
+    {
+        return (defined('WP_CLI') && WP_CLI) || current_user_can('promote_users');
     }
 
     /**
@@ -350,17 +396,17 @@ class CDG_Core_Roles
      */
     public function sync_agency_role_on_login(string $user_login, WP_User $user): void
     {
-        $this->sync_agency_role((int) $user->ID);
+        $this->sync_agency_role((int) $user->ID, false);
     }
 
     public function sync_agency_role_on_register(int $user_id): void
     {
-        $this->sync_agency_role($user_id);
+        $this->sync_agency_role($user_id, self::actor_can_assign_roles());
     }
 
     public function sync_agency_role_on_update(int $user_id): void
     {
-        $this->sync_agency_role($user_id);
+        $this->sync_agency_role($user_id, self::actor_can_assign_roles());
     }
 
     /**

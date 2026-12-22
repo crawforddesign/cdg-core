@@ -67,6 +67,17 @@ class CDG_Core_Login
       return (string) $error;
     }
 
+    // The set-a-new-password screens report things like "The passwords do
+    // not match" or an expired link, which say nothing about who has an
+    // account.
+    $action = isset($_REQUEST["action"]) ? sanitize_key(wp_unslash((string) $_REQUEST["action"])) : ""; // phpcs:ignore WordPress.Security.NonceVerification
+    if (
+      in_array($action, ["rp", "resetpass"], true) ||
+      ($action === "lostpassword" && isset($_GET["error"]) && !isset($_POST["user_login"])) // phpcs:ignore WordPress.Security.NonceVerification
+    ) {
+      return (string) $error;
+    }
+
     return "<strong>" .
       esc_html__("Error", "cdg-core") .
       ":</strong> " .

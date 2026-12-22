@@ -2,7 +2,7 @@
 
 WordPress optimizations, security hardening, and agency features for Crawford Design Group client sites.
 
-## Version 1.17.2
+## Version 1.17.3
 
 ### Requirements
 
@@ -38,7 +38,7 @@ WordPress optimizations, security hardening, and agency features for Crawford De
 - **Sidebar Menu Management** - rename/hide sidebar items and submenus per role
 - Admin branding & default admin CSS
 - **Site Access** - staging protection (noindex everywhere but the Live Site URL), a shared site password, and maintenance mode with a 503 and an optional Divi-built page
-- **Redirects** (Core › Redirects) - exact / wildcard / regex redirects (301, 302, 307, 410), hit counts, a 404 log, CSV import/export
+- **Redirects** (Tools › Redirects) - exact / wildcard / regex redirects (301, 302, 307, 410), hit counts, a 404 log, CSV import/export
 - **Admin Columns** - ACF field values and featured images as sortable list-screen columns, per post type
 - **Replace Media** - swap a Media Library file and keep its URL; sizes and WebP copies are rebuilt
 - **User access** - sortable Last Login column, and disable/enable accounts without deleting them
@@ -65,7 +65,7 @@ plugins/
     |   +-- class-gravity-forms.php   <- GF/Divi compatibility
     |   +-- class-site-access.php     <- Staging noindex, site password, maintenance mode
     |   +-- class-overview.php        <- Core › Overview: status tiles + needs-attention list
-    |   +-- class-redirects.php       <- Core › Redirects: redirects + 404 log
+    |   +-- class-redirects.php       <- Tools › Redirects: redirects + 404 log
     |   +-- class-admin-columns.php   <- ACF field columns on list screens
     |   +-- class-media-replace.php   <- Replace a media file in place
     |   +-- class-user-access.php     <- Last Login column, disable accounts
@@ -298,6 +298,18 @@ Installed sites will see the update within ~12 hours (WordPress's normal update-
 Auto-updates are not enabled by default. If you want a given site to apply releases unattended, an admin can turn on "Enable auto-updates" for CDG Core from that site's Plugins page — this uses WordPress's own fatal-error-protected update path.
 
 ### Changelog
+
+#### 1.17.3
+
+- **Redirects moved from the Core menu to Tools › Redirects**, so clients can use it on sites where the Core menu is hidden. Old links redirect. It still needs `manage_options`; filter `cdg_core_redirects_capability` to open it to other roles.
+- **Security: an account can no longer make itself Administrator by matching the Agency username or email.** With Custom Roles on, anyone who registered as `cdgsupport`, or changed their own email to the Agency Email on a front-end account page, was switched to Administrator. The switch now only happens when an administrator creates or edits the account; logging in restores it only for accounts that have already been Administrator.
+- **Security: Managers can no longer reach Administrator through settings.** Roles & Access and Code Snippets now need an administrator, and Managers can't change the site's default role for new users.
+- **Security: SVG sanitising closes several gaps.** Script links hidden behind a renamed `xlink` prefix or a tab character, and HTML elements such as `<iframe>`, are removed. SVG and Lottie files uploaded through the REST API as a raw body are now checked too.
+- **Fix: Image Optimization no longer changes the "last modified" date** of the pages and documentation articles whose image links it rewrites. The Site guide listed those articles as just updated.
+- **Fix: the 404 log is pruned again after the plugin is deactivated and reactivated.** The daily job was never rescheduled, so the log could grow without limit.
+- **Fix:** deleting a redirect clears the page cache, like adding or editing one. Exported redirects starting with `=`, `+`, `-` or `@` import back unchanged.
+- **Fix:** "Recent" times in the CPT dashboard widgets were off by the site's UTC offset.
+- **Fix:** the reset-password screen shows its real error instead of "Incorrect username or password".
 
 #### 1.17.2
 

@@ -229,7 +229,7 @@ class CDG_Core_CPT_Dashboard
                         <?php endif; ?>
                         
                         <span style="color: #666; white-space: nowrap;">
-                            <?php echo esc_html(human_time_diff(strtotime($item->post_modified))); ?>
+                            <?php echo esc_html(human_time_diff((int) get_post_modified_time('U', true, $item))); ?>
                         </span>
                     </li>
                 <?php endforeach; ?>

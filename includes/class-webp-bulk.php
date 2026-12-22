@@ -1245,6 +1245,19 @@ class CDG_Core_WebP_Bulk
         // revision for every post.
         remove_action("post_updated", "wp_save_post_revision");
 
+        // For the same reason, keep each post's "last modified" date.
+        // Otherwise every page, and every documentation article, shows as
+        // just updated after a Replace or Restore.
+        $post = null;
+        $keep_modified = static function ($data, $postarr) use (&$post) {
+            if ($post instanceof \WP_Post && (int) ($postarr["ID"] ?? 0) === (int) $post->ID) {
+                $data["post_modified"] = $post->post_modified;
+                $data["post_modified_gmt"] = $post->post_modified_gmt;
+            }
+            return $data;
+        };
+        add_filter("wp_insert_post_data", $keep_modified, 999, 2);
+
         foreach ($ids as $post_id) {
             if (microtime(true) > $deadline) {
                 break;
@@ -1269,6 +1282,7 @@ class CDG_Core_WebP_Bulk
             }
         }
 
+        remove_filter("wp_insert_post_data", $keep_modified, 999);
         add_action("post_updated", "wp_save_post_revision", 10, 1);
         return false;
     }

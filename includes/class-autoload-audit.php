@@ -132,7 +132,7 @@ class CDG_Core_Autoload_Audit
     {
         $this->plugin = $plugin;
 
-        add_action('admin_menu', [$this, 'register_menu'], 11); // Core submenu order: Redirects, Autoload, Security Audit
+        add_action('admin_menu', [$this, 'register_menu'], 11); // Core submenu order: Autoload, Security Audit
         add_action('admin_post_' . self::POST_ACTION, [$this, 'handle_change']);
         add_action('admin_post_' . self::BULK_ACTION, [$this, 'handle_bulk_change']);
     }

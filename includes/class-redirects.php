@@ -2,7 +2,8 @@
 /**
  * Redirects
  *
- * Core → Redirects: a redirect manager and a 404 log.
+ * Tools → Redirects: a redirect manager and a 404 log. It sits under Tools
+ * rather than Core so clients can use it where the Core menu is hidden.
  *
  * ── Redirects ───────────────────────────────────────────────────────────
  * Stored in {prefix}cdg_redirects. Three match types:
@@ -71,7 +72,7 @@ class CDG_Core_Redirects
 
         if (is_admin()) {
             add_action('admin_init', [$this, 'maybe_install']);
-            add_action('admin_menu', [$this, 'register_menu'], 10); // Core submenu order: Redirects, Autoload, Security Audit
+            add_action('admin_menu', [$this, 'register_menu'], 10);
             foreach (['save', 'delete', 'toggle', 'bulk', 'import', 'export', 'clear_log', 'delete_log', 'log_setting'] as $a) {
                 add_action('admin_post_cdg_redirects_' . $a, [$this, 'handle_' . $a]);
             }
@@ -99,8 +100,23 @@ class CDG_Core_Redirects
         return get_option(self::DB_VERSION_OPTION) === self::DB_VERSION;
     }
 
+    /**
+     * Who can use the Redirects screen. Filter `cdg_core_redirects_capability`
+     * to open it to other roles, e.g. return 'edit_pages' for Editors.
+     */
+    private static function capability(): string
+    {
+        return (string) apply_filters('cdg_core_redirects_capability', 'manage_options');
+    }
+
     public function maybe_install(): void
     {
+        // Checked every time: deactivating the plugin clears this event, and
+        // the tables are already installed when it's activated again.
+        if (!wp_next_scheduled(self::PRUNE_HOOK)) {
+            wp_schedule_event(time() + HOUR_IN_SECONDS, 'daily', self::PRUNE_HOOK);
+        }
+
         if (self::installed()) {
             return;
         }
@@ -143,10 +159,6 @@ class CDG_Core_Redirects
         // Create the (empty) rules option now, so front-end requests find
         // it with the autoloaded settings instead of querying for it.
         self::compile();
-
-        if (!wp_next_scheduled(self::PRUNE_HOOK)) {
-            wp_schedule_event(time() + HOUR_IN_SECONDS, 'daily', self::PRUNE_HOOK);
-        }
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -527,7 +539,7 @@ class CDG_Core_Redirects
     private function guard(string $action): void
     {
         check_admin_referer('cdg_redirects_' . $action);
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can(self::capability())) {
             wp_die(esc_html__('Permission denied.', 'cdg-core'));
         }
         $this->maybe_install();
@@ -535,10 +547,7 @@ class CDG_Core_Redirects
 
     private function back(string $view, array $args = []): void
     {
-        wp_safe_redirect(add_query_arg(
-            array_merge(['page' => self::PAGE_SLUG, 'view' => $view], $args),
-            admin_url('admin.php')
-        ));
+        wp_safe_redirect($this->url(array_merge(['view' => $view], $args)));
         exit();
     }
 
@@ -585,6 +594,7 @@ class CDG_Core_Redirects
         global $wpdb;
         $wpdb->delete(self::table(), ['id' => absint($_GET['id'] ?? 0)]); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
         self::compile();
+        CDG_Core_Site_Access::purge_page_cache();
         $this->back('redirects', ['cdg_msg' => 'deleted']);
     }
 
@@ -640,7 +650,11 @@ class CDG_Core_Redirects
             if (trim($line) === '') {
                 continue;
             }
-            $cols = array_map('trim', str_getcsv($line));
+            // Drop the quote handle_export() puts before =, +, - and @.
+            $cols = array_map(
+                fn($v) => (string) preg_replace('/^\'(?=[=+\-@])/', '', trim((string) $v)),
+                str_getcsv($line, ',', '"', '\\')
+            );
             // Skip a header row.
             if ($n === 0 && in_array(strtolower($cols[0] ?? ''), ['source', 'from', 'old', 'old url'], true)) {
                 continue;
@@ -686,13 +700,13 @@ class CDG_Core_Redirects
         header('Content-Disposition: attachment; filename="redirects-' . sanitize_file_name((string) wp_parse_url(home_url(), PHP_URL_HOST)) . '-' . gmdate('Y-m-d') . '.csv"');
 
         $out = fopen('php://output', 'w');
-        fputcsv($out, ['source', 'target', 'status', 'match_type', 'note']);
+        fputcsv($out, ['source', 'target', 'status', 'match_type', 'note'], ',', '"', '\\');
         foreach ((array) $rows as $r) {
             // Guard against spreadsheet formula injection.
             fputcsv($out, array_map(function ($v) {
                 $v = (string) $v;
                 return preg_match('/^[=+\-@]/', $v) ? "'" . $v : $v;
-            }, $r));
+            }, $r), ',', '"', '\\');
         }
         fclose($out);
         exit();
@@ -728,10 +742,10 @@ class CDG_Core_Redirects
     public function register_menu(): void
     {
         add_submenu_page(
-            CDG_Core_Admin::MENU_SLUG,
+            'tools.php',
             __('Redirects', 'cdg-core'),
             __('Redirects', 'cdg-core'),
-            'manage_options',
+            self::capability(),
             self::PAGE_SLUG,
             [$this, 'render_page']
         );
@@ -739,7 +753,7 @@ class CDG_Core_Redirects
 
     private function url(array $args = []): string
     {
-        return add_query_arg(array_merge(['page' => self::PAGE_SLUG], $args), admin_url('admin.php'));
+        return CDG_Core_Admin::page_url(self::PAGE_SLUG, $args);
     }
 
     private function action_url(string $action, array $args = []): string
@@ -752,7 +766,7 @@ class CDG_Core_Redirects
 
     public function render_page(): void
     {
-        if (!current_user_can('manage_options')) {
+        if (!current_user_can(self::capability())) {
             return;
         }
         $this->maybe_install();

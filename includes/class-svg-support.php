@@ -80,6 +80,8 @@ class CDG_Core_SVG_Support
 
         // Sanitize SVG on upload
         add_filter("wp_handle_upload_prefilter", [$this, "sanitize_svg_upload"]);
+        // Sideloads too: REST API uploads sent as a raw body, and importers.
+        add_filter("wp_handle_sideload_prefilter", [$this, "sanitize_svg_upload"]);
 
         // Add SVG preview support in media library
         add_filter(
@@ -272,7 +274,9 @@ class CDG_Core_SVG_Support
         libxml_clear_errors();
         libxml_use_internal_errors(false);
 
-        if (!$loaded) {
+        // The doctype check repeats the one above for files in an encoding
+        // (UTF-16) the text match can't read.
+        if (!$loaded || $doc->doctype !== null) {
             return null;
         }
 
@@ -290,6 +294,18 @@ class CDG_Core_SVG_Support
 
         // Remove dangerous attributes and xlink:href with data:/javascript:
         $xpath = new \DOMXPath($doc);
+
+        // HTML elements inside an SVG (an <iframe srcdoc>, for one) can run
+        // scripts, and no drawing needs them.
+        foreach (iterator_to_array($xpath->query('//*[namespace-uri()="http://www.w3.org/1999/xhtml"]') ?: []) as $el) {
+            if ($el->parentNode) {
+                $el->parentNode->removeChild($el);
+            }
+        }
+        if (!$doc->documentElement) {
+            return null;
+        }
+
         $all_elements = $xpath->query('//*');
 
         if ($all_elements) {
@@ -301,7 +317,9 @@ class CDG_Core_SVG_Support
                 // Remove event handler attributes
                 $attrs_to_remove = [];
                 foreach ($element->attributes as $attr) {
-                    $attr_name = strtolower($attr->nodeName);
+                    // Without its prefix: any prefix can be bound to the
+                    // xlink namespace, so "x:href" is as live as "xlink:href".
+                    $attr_name = strtolower((string) $attr->localName);
 
                     // Event handlers. The enumerated list is kept for
                     // documentation, but the on* prefix test is what actually
@@ -310,21 +328,23 @@ class CDG_Core_SVG_Support
                         str_starts_with($attr_name, 'on') ||
                         in_array($attr_name, self::DANGEROUS_ATTRIBUTES, true)
                     ) {
-                        $attrs_to_remove[] = $attr->nodeName;
+                        $attrs_to_remove[] = $attr;
                         continue;
                     }
 
                     // Check for javascript: or data: URIs in href/xlink:href/src
-                    if (in_array($attr_name, ['href', 'xlink:href', 'src'], true)) {
-                        $val = trim(strtolower($attr->nodeValue));
-                        if (preg_match('/^(javascript|data):/i', $val)) {
-                            $attrs_to_remove[] = $attr->nodeName;
+                    if (in_array($attr_name, ['href', 'src'], true)) {
+                        // Browsers ignore tabs and line breaks in a URL
+                        // scheme, so "java\tscript:" has to match too.
+                        $val = (string) preg_replace('/[\x00-\x20]+/', '', (string) $attr->nodeValue);
+                        if (preg_match('/^(javascript|vbscript|data):/i', $val)) {
+                            $attrs_to_remove[] = $attr;
                         }
                     }
                 }
 
-                foreach ($attrs_to_remove as $attr_name) {
-                    $element->removeAttribute($attr_name);
+                foreach ($attrs_to_remove as $attr) {
+                    $element->removeAttributeNode($attr);
                 }
             }
         }

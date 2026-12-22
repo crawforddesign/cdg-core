@@ -78,6 +78,9 @@ class CDG_Core_Admin
     "cdg-security-audit",
   ];
 
+  /** Core screens that sit under Tools, so they stay reachable when the Core menu is hidden. */
+  private const TOOLS_PAGES = ["cdg-redirects"];
+
   /**
    * Settings sections, in nav order, grouped. `parts` are the save groups
    * a section owns (see sanitize_group()); saving a section only touches
@@ -100,6 +103,22 @@ class CDG_Core_Admin
     "guide"         => ["label" => "Guide & Help", "group" => "", "parts" => []],
   ];
 
+  /**
+   * Sections that need more than manage_options. The Manager role has
+   * manage_options, and either of these would let it make itself an
+   * Administrator (set the Agency Email, or run PHP).
+   */
+  private const SECTION_CAPS = [
+    "roles"    => "promote_users",
+    "snippets" => "activate_plugins",
+  ];
+
+  private static function can_edit_section(string $section): bool
+  {
+    return current_user_can("manage_options") &&
+      current_user_can(self::SECTION_CAPS[$section] ?? "manage_options");
+  }
+
   /** Old ?tab= values (bookmarks, links in notices) => new section. */
   private const LEGACY_TABS = [
     "features"    => "dashboard",
@@ -118,13 +137,14 @@ class CDG_Core_Admin
   }
 
   /**
-   * URL of a Core admin page (all live under admin.php now).
+   * URL of a Core admin page: tools.php for TOOLS_PAGES, admin.php for the rest.
    *
    * @param array<string, string|int> $args
    */
   public static function page_url(string $page, array $args = []): string
   {
-    return add_query_arg(array_merge(["page" => $page], $args), admin_url("admin.php"));
+    $base = in_array($page, self::TOOLS_PAGES, true) ? "tools.php" : "admin.php";
+    return add_query_arg(array_merge(["page" => $page], $args), admin_url($base));
   }
 
   /**
@@ -174,18 +194,24 @@ class CDG_Core_Admin
   ];
 
   /**
-   * Core used to live under Settings and Tools. Send old bookmarks and
-   * links to the new admin.php URLs. Runs on admin_menu (priority 1),
+   * Core used to live under Settings and Tools, and Redirects under Core.
+   * Send old bookmarks and links to the current URLs. Runs on admin_menu (priority 1),
    * which fires before WordPress refuses an unregistered parent/page pair.
    */
   public function redirect_legacy_urls(): void
   {
     global $pagenow;
-    if (!in_array($pagenow, ["options-general.php", "tools.php"], true) || empty($_GET["page"])) {
+    if (empty($_GET["page"])) {
       return;
     }
     $page = sanitize_key(wp_unslash((string) $_GET["page"]));
     if (!in_array($page, self::CORE_PAGES, true)) {
+      return;
+    }
+    $old_parents = in_array($page, self::TOOLS_PAGES, true)
+      ? ["options-general.php", "admin.php"]
+      : ["options-general.php", "tools.php"];
+    if (!in_array($pagenow, $old_parents, true)) {
       return;
     }
     $args = [];
@@ -301,6 +327,10 @@ class CDG_Core_Admin
 
     $tab = self::resolve_section((string) ($_POST["cdg_core_tab"] ?? ""));
 
+    if (!self::can_edit_section($tab)) {
+      wp_die(__("Permission denied.", "cdg-core"));
+    }
+
     $settings = $this->sanitize_settings($_POST);
     $this->plugin->update_settings($settings);
 
@@ -345,7 +375,7 @@ class CDG_Core_Admin
       wp_die(__("Security check failed.", "cdg-core"));
     }
 
-    if (!current_user_can("manage_options")) {
+    if (!self::can_edit_section("roles")) {
       wp_die(__("Permission denied.", "cdg-core"));
     }
 
@@ -812,7 +842,7 @@ class CDG_Core_Admin
       isset($_GET["settings-updated"]) && $_GET["settings-updated"] === "true";
     $roles_rebuilt =
       isset($_GET["roles-rebuilt"]) && $_GET["roles-rebuilt"] === "true";
-    $has_form = $section !== "guide";
+    $has_form = $section !== "guide" && self::can_edit_section($section);
 
     $search = '<div class="cdg-settings-search" data-index-url="' .
       esc_url(admin_url("admin-ajax.php?action=cdg_core_settings_index&nonce=" . wp_create_nonce("cdg_core_settings_index"))) . '">' .
@@ -841,7 +871,10 @@ class CDG_Core_Admin
             <label class="cdg-section-select">
               <span><?php esc_html_e("Section", "cdg-core"); ?></span>
               <select class="cdg-select" data-section-select>
-                <?php foreach (self::SECTIONS as $id => $def): ?>
+                <?php foreach (self::SECTIONS as $id => $def):
+                  if (!self::can_edit_section($id)) {
+                    continue;
+                  } ?>
                   <option value="<?php echo esc_url(self::settings_url($id)); ?>" <?php selected($section, $id); ?>>
                     <?php echo esc_html(($def["group"] !== "" ? $def["group"] . " › " : "") . $def["label"]); ?>
                   </option>
@@ -858,7 +891,7 @@ class CDG_Core_Admin
             <?php
             $current_group = "Site";
             foreach (self::SECTIONS as $id => $def):
-              if ($def["group"] === "") {
+              if ($def["group"] === "" || !self::can_edit_section($id)) {
                 continue;
               }
               if ($def["group"] !== $current_group):
@@ -917,6 +950,13 @@ class CDG_Core_Admin
    */
   private function render_section(string $section, array $s): void
   {
+    if (!self::can_edit_section($section)) {
+      echo '<div class="cdg-notice cdg-notice-warn"><div>' .
+        esc_html__("Only administrators can change these settings.", "cdg-core") .
+        "</div></div>";
+      return;
+    }
+
     switch ($section) {
       case "site_access":
         $this->tab_site_access($s);
@@ -979,15 +1019,18 @@ class CDG_Core_Admin
       wp_send_json_error("permission_denied", 403);
     }
 
-    $key = "cdg_core_settings_index_" . CDG_CORE_VERSION;
+    $sections = array_filter(
+      self::SECTIONS,
+      static fn($id) => $id !== "guide" && self::can_edit_section($id),
+      ARRAY_FILTER_USE_KEY
+    );
+    // One cached index per set of sections the user can open.
+    $key = "cdg_core_settings_index_" . CDG_CORE_VERSION . "_" . substr(md5(implode(",", array_keys($sections))), 0, 8);
     $index = get_transient($key);
     if (!is_array($index)) {
       $index = [];
       $s = $this->plugin->get_settings();
-      foreach (self::SECTIONS as $id => $def) {
-        if ($id === "guide") {
-          continue;
-        }
+      foreach ($sections as $id => $def) {
         ob_start();
         $this->render_section($id, $s);
         $html = (string) ob_get_clean();
@@ -2831,7 +2874,7 @@ class CDG_Core_Admin
       "Agency Access",
       sprintf(
         /* translators: %s: the hard-coded default Agency email */
-        __("Any account recognized as Agency is automatically switched to WordPress's native <strong>Administrator</strong> role &#8212; not a lookalike clone &#8212; replacing whatever role it currently has, on login, on account creation, and whenever its profile is edited. Recognition is generous: the configured Agency Email below, the hard-coded default <code>%s</code> (always counts, even if you change the email above), or the username <code>cdgsupport</code>. Agency also always bypasses this plugin's own Sidebar tab visibility rules (Sidebar Menu Items, Custom Menu Links, and Plugin Visibility), regardless of what those rules target &#8212; independent of the Enable Custom Roles toggle.", "cdg-core"),
+        __("Any account recognized as Agency is automatically switched to WordPress's native <strong>Administrator</strong> role &#8212; not a lookalike clone &#8212; replacing whatever role it currently has, when an administrator creates the account or edits its profile. After that, logging in restores the role if it was changed. An account someone registers for themselves is never switched. Recognition is generous: the configured Agency Email below, the hard-coded default <code>%s</code> (always counts, even if you change the email above), or the username <code>cdgsupport</code>. Agency also always bypasses this plugin's own Sidebar tab visibility rules (Sidebar Menu Items, Custom Menu Links, and Plugin Visibility), regardless of what those rules target &#8212; independent of the Enable Custom Roles toggle.", "cdg-core"),
         CDG_Core_Roles::DEFAULT_AGENCY_EMAIL
       ),
       function () use ($s) {
@@ -4231,11 +4274,11 @@ class CDG_Core_Admin
       "Redirects, Users, Media & Columns",
       "Features that live outside these settings tabs, plus the Admin Columns tab.",
       function () {
-        $this->section_label("Redirects (Core › Redirects)");
+        $this->section_label("Redirects (Tools › Redirects)");
         echo '<div class="cdg-guide-body cdg-guide-group">';
         $this->guide_item(
           "Redirects",
-          'Add old URL &rarr; new URL redirects under <a class="cdg-guide-link" href="' . esc_url(self::page_url("cdg-redirects")) . '">Core &rsaquo; Redirects</a>. <strong>Exact</strong> ignores case and trailing slashes, <strong>Wildcard</strong> uses <code>*</code> (<code>/old-blog/*</code> &rarr; <code>/news/*</code>), <strong>Regex</strong> uses <code>$1</code> in the target. Types: 301, 302, 307, or 410 Gone. The visitor\'s query string is passed along. Each redirect counts its hits.'
+          'Add old URL &rarr; new URL redirects under <a class="cdg-guide-link" href="' . esc_url(self::page_url("cdg-redirects")) . '">Tools &rsaquo; Redirects</a>. <strong>Exact</strong> ignores case and trailing slashes, <strong>Wildcard</strong> uses <code>*</code> (<code>/old-blog/*</code> &rarr; <code>/news/*</code>), <strong>Regex</strong> uses <code>$1</code> in the target. Types: 301, 302, 307, or 410 Gone. The visitor\'s query string is passed along. Each redirect counts its hits.'
         );
         $this->guide_item(
           "404 Log",

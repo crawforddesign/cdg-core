@@ -70,6 +70,8 @@ class CDG_Core_Lottie_Support
 
     // Validate JSON uploads are actually Lottie files
     add_filter("wp_handle_upload_prefilter", [$this, "validate_lottie_upload"]);
+    // Sideloads too: REST API uploads sent as a raw body, and importers.
+    add_filter("wp_handle_sideload_prefilter", [$this, "validate_lottie_upload"]);
   }
 
   /**
