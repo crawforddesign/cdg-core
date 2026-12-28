@@ -169,6 +169,24 @@ class CDG_Core_Roles
         // Manager holds manage_options but not promote_users. Without this it
         // could open registration with Administrator as the default role.
         add_filter('pre_update_option_default_role', [$this, 'protect_default_role'], 10, 2);
+
+        // The same goes for WordPress's hidden "All Settings" screen
+        // (wp-admin/options.php), which can write any option, including the
+        // role list and Core's own PHP snippets and Agency Email.
+        add_filter('option_page_capability_options', [$this, 'restrict_all_settings_screen'], PHP_INT_MAX);
+    }
+
+    /**
+     * Require promote_users for the "All Settings" screen, on top of whatever
+     * capability it already needs. Normal settings pages are not affected:
+     * each has its own option_page name and list of allowed options.
+     *
+     * @param mixed $capability
+     * @return mixed
+     */
+    public function restrict_all_settings_screen($capability)
+    {
+        return current_user_can('promote_users') ? $capability : 'promote_users';
     }
 
     /**

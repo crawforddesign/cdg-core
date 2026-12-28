@@ -1571,6 +1571,7 @@ class CDG_Core_WebP_Bulk
             "meta" => $plan["meta"],
         ]));
         update_post_meta($id, "_wp_attached_file", $plan["new_rel"]);
+        CDG_Core_WebP_Support::get_instance()->add_webp_attachment($plan["new_rel"]);
         $this->set_attachment_mime($id, "image/webp");
         wp_update_attachment_metadata($id, $plan["new_meta"]);
 
@@ -1633,8 +1634,10 @@ class CDG_Core_WebP_Bulk
             $new_meta["sizes"][$key]["mime-type"] = "image/webp";
         }
 
-        $to_webp = static function (string $path): string {
-            return (string) preg_replace('/\.(jpe?g|png)$/i', ".webp", $path);
+        // Same folder, but the name webp_path_for() actually used.
+        $to_webp = static function (string $path) use ($webp): string {
+            $folder = dirname($path);
+            return ($folder === "." ? "" : $folder . "/") . wp_basename($webp);
         };
         if (!empty($new_meta["file"]) && is_string($new_meta["file"])) {
             $new_meta["file"] = $to_webp($new_meta["file"]);

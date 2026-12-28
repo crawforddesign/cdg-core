@@ -528,7 +528,6 @@ class CDG_Core_Admin
         break;
 
       case "images":
-        $s["enable_lazy_loading"] = !empty($input["enable_lazy_loading"]);
         $s["disabled_image_sizes"] = array_map(
           "sanitize_text_field",
           (array) ($input["disabled_image_sizes"] ?? [])
@@ -2276,12 +2275,6 @@ class CDG_Core_Admin
     if ($this->want($only, "images")) {
       $this->card("Images", "", function () use ($s) {
         $this->row(
-          "Native Lazy Loading",
-          'Adds <code>loading="lazy"</code> and aspect-ratio CSS to images to reduce Cumulative Layout Shift.',
-          $this->sw("enable_lazy_loading", $s["enable_lazy_loading"])
-        );
-
-        $this->row(
           "Always Remove medium_large",
           "Prevents WordPress from generating the 768px intermediate image size on upload.",
           $this->sw("remove_medium_large", $s["remove_medium_large"])
@@ -4004,10 +3997,6 @@ class CDG_Core_Admin
 
         $this->section_label("Images");
         echo '<div class="cdg-guide-body cdg-guide-group">';
-        $this->guide_item(
-          "Native Lazy Loading",
-          'Adds <code>loading="lazy"</code> and an <code>aspect-ratio</code> inline style to images, reducing Cumulative Layout Shift and deferring off-screen image loads.'
-        );
         $this->guide_item(
           "Always Remove medium_large",
           "Prevents WordPress from generating the 768px intermediate size on every upload. This size is rarely used on Divi sites and wastes disk space and upload time."

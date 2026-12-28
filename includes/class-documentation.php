@@ -293,13 +293,56 @@ class CDG_Core_Documentation
             <div class="cdg-card">
                 <div class="cdg-card-body">
                     <div class="cdg-doc-prose">
-                        <?php echo wp_kses_post(apply_filters('the_content', $post->post_content)); ?>
+                        <?php echo $this->sanitize_article(apply_filters('the_content', $post->post_content)); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- sanitized with wp_kses(). ?>
                     </div>
                 </div>
             </div>
 
         </div>
         <?php
+    }
+
+    /**
+     * Sanitize rendered article HTML: wp_kses_post() rules, plus YouTube and
+     * Vimeo players. wp_kses_post() drops every iframe, embeds included, so
+     * iframes are allowed through kses here and then removed again unless
+     * they point at a known video player.
+     *
+     * @param string $html Rendered article content.
+     * @return string
+     */
+    private function sanitize_article(string $html): string
+    {
+        $allowed = wp_kses_allowed_html('post');
+        $allowed['iframe'] = [
+            'src' => true,
+            'title' => true,
+            'width' => true,
+            'height' => true,
+            'allow' => true,
+            'allowfullscreen' => true,
+            'frameborder' => true,
+            'loading' => true,
+            'referrerpolicy' => true,
+            'class' => true,
+        ];
+
+        return (string) preg_replace_callback(
+            '#<iframe\b([^>]*)>(?:.*?</iframe\s*>)?#is',
+            static function (array $match): string {
+                // Parsed rather than pattern-matched, so a "src=" inside
+                // another attribute's value can't pass for the real one.
+                $attrs = wp_kses_hair($match[1], ['http', 'https']);
+                $src = html_entity_decode($attrs['src']['value'] ?? '', ENT_QUOTES);
+                $is_video = preg_match(
+                    '#^(?:https?:)?//(?:(?:www\.)?youtube(?:-nocookie)?\.com/embed/|player\.vimeo\.com/video/)#i',
+                    $src
+                );
+
+                return $is_video ? $match[0] : '';
+            },
+            wp_kses($html, $allowed)
+        );
     }
 
     /**

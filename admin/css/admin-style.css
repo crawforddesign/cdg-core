@@ -2006,6 +2006,20 @@ textarea.cdg-input {
   border: 1px solid var(--cdg-border);
 }
 
+.cdg-doc-prose iframe {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  margin: 0 0 14px;
+  border: 0;
+  border-radius: var(--cdg-radius);
+}
+
+.cdg-doc-prose figure {
+  margin: 0 0 14px;
+}
+
 .cdg-doc-prose code {
   padding: 2px 5px;
   border-radius: 4px;

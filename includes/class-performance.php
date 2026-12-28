@@ -83,11 +83,6 @@ class CDG_Core_Performance
             add_action('pre_get_posts', [$this, 'optimize_archive_queries']);
         }
 
-        // Lazy loading
-        if ($this->plugin->get_setting('enable_lazy_loading')) {
-            add_filter('wp_get_attachment_image_attributes', [$this, 'add_lazy_loading'], 10, 3);
-        }
-
         // Image sizes
         add_filter('intermediate_image_sizes_advanced', [$this, 'filter_image_sizes']);
 
@@ -200,48 +195,6 @@ class CDG_Core_Performance
         if ($query->is_category() || $query->is_tag()) {
             $query->set('posts_per_page', 10);
         }
-    }
-
-    /**
-     * Add lazy loading to images
-     *
-     * @param mixed $attr Image attributes
-     * @param \WP_Post $attachment Attachment post
-     * @param string|array $size Image size
-     * @return array
-     */
-    public function add_lazy_loading($attr, $attachment, $size): array
-    {
-        if (!is_array($attr)) {
-            return [];
-        }
-
-        // Skip in admin
-        if (is_admin()) {
-            return $attr;
-        }
-
-        // Skip if already has loading attribute
-        if (isset($attr['loading'])) {
-            return $attr;
-        }
-
-        // Add native lazy loading
-        $attr['loading'] = 'lazy';
-
-        // Add aspect ratio for CLS
-        if (!empty($attr['width']) && !empty($attr['height'])) {
-            $width = (int) $attr['width'];
-            $height = (int) $attr['height'];
-
-            if ($width > 0 && $height > 0) {
-                $aspect_ratio = sprintf('aspect-ratio: %d/%d;', $width, $height);
-                $existing_style = isset($attr['style']) ? rtrim($attr['style'], '; ') . '; ' : '';
-                $attr['style'] = $existing_style . $aspect_ratio;
-            }
-        }
-
-        return $attr;
     }
 
     /**

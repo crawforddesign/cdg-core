@@ -2,7 +2,7 @@
 
 WordPress optimizations, security hardening, and agency features for Crawford Design Group client sites.
 
-## Version 1.17.3
+## Version 1.17.4
 
 ### Requirements
 
@@ -99,7 +99,7 @@ Settings live at **Core › Settings**, grouped in the sidebar. Each section sav
 |                 | **Content Types**    | Comments, Divi Projects, default Posts, post renaming                                  |
 |                 | **Documentation**    | Documentation system settings, plus article and category management                   |
 | **Performance** | **Speed & Database** | Gutenberg, queries, revisions, transient cleanup, heartbeat, head cleanup              |
-|                 | **Images**           | Upload optimization, lazy loading, image sizes, and the existing-images stepper        |
+|                 | **Images**           | Upload optimization, image sizes, and the existing-images stepper                      |
 | **Security**    | **Hardening**        | XML-RPC, dangerous uploads, X-Powered-By, code editor, SVG/Font/Lottie uploads         |
 |                 | **Roles & Access**   | Custom Manager / Staff roles; Agency auto-assigned by email                            |
 | **Admin**       | **Branding & Login** | Login page, admin branding, theme color, custom admin CSS                              |
@@ -298,6 +298,14 @@ Installed sites will see the update within ~12 hours (WordPress's normal update-
 Auto-updates are not enabled by default. If you want a given site to apply releases unattended, an admin can turn on "Enable auto-updates" for CDG Core from that site's Plugins page — this uses WordPress's own fatal-error-protected update path.
 
 ### Changelog
+
+#### 1.17.4
+
+- **Security: Managers can no longer use WordPress's hidden All Settings screen** (`/wp-admin/options.php`), which can write any option. It now needs an account that can assign roles. Normal settings pages are not affected.
+- **Fix: images with the same name but different extensions no longer share one WebP file.** `photo.jpg` and `photo.png` in the same folder both became `photo.webp`, so one could show the other's picture, and Replace could delete an original with no correct copy left. Each now gets its own (`photo.jpg.webp`, `photo.png.webp`), Replace skips an image without one, and a WebP somebody uploaded is never overwritten. While WebP conversion is on, a new upload that would clash is renamed (`photo-1.png`). Sites with existing clashes should run step 1 of the bulk image tool again.
+- **Removed the Native Lazy Loading setting.** It added `loading="lazy"` to images WordPress had deliberately left it off, such as the main image on a page, which delays that image. WordPress lazy-loads the rest by itself.
+- **Quick-add dashboard widgets now match the Site guide widget.** They also respect the 1–10 limit on recent posts, leave out posts the user can't edit, and don't show an empty box to users who can't add anything.
+- **Fix: YouTube and Vimeo videos show in documentation articles.** Other iframes are still removed.
 
 #### 1.17.3
 

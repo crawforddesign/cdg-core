@@ -61,7 +61,7 @@ class CDG_Core_Site_Guide
 
         wp_add_dashboard_widget(
             self::WIDGET_ID,
-            $this->widget_title(),
+            self::title_html(__('Site guide', 'cdg-core')),
             [$this, 'render'],
             null,
             null,
@@ -75,13 +75,8 @@ class CDG_Core_Site_Guide
         if ($hook !== 'index.php') {
             return;
         }
-        $css = CDG_CORE_DIR . 'admin/css/site-guide.css';
+        self::enqueue_styles();
         $js  = CDG_CORE_DIR . 'admin/js/site-guide.js';
-        if (is_readable($css)) {
-            wp_register_style('cdg-site-guide', false, [], CDG_CORE_VERSION);
-            wp_enqueue_style('cdg-site-guide');
-            wp_add_inline_style('cdg-site-guide', (string) file_get_contents($css)); // phpcs:ignore WordPress.WP.AlternativeFunctions
-        }
         if (is_readable($js)) {
             wp_register_script('cdg-site-guide', false, [], CDG_CORE_VERSION, true);
             wp_enqueue_script('cdg-site-guide');
@@ -89,9 +84,25 @@ class CDG_Core_Site_Guide
         }
     }
 
-    private function widget_title(): string
+    /**
+     * Load the dashboard widget styles, shared with the quick-add widgets
+     * (CDG_Core_CPT_Dashboard). Safe to call more than once.
+     */
+    public static function enqueue_styles(): void
     {
-        return '<span class="cdg-sg-title">' . CDG_Core_Admin::logo_svg(16) . esc_html__('Site guide', 'cdg-core') . '</span>';
+        $css = CDG_CORE_DIR . 'admin/css/site-guide.css';
+        if (wp_style_is('cdg-site-guide', 'enqueued') || !is_readable($css)) {
+            return;
+        }
+        wp_register_style('cdg-site-guide', false, [], CDG_CORE_VERSION);
+        wp_enqueue_style('cdg-site-guide');
+        wp_add_inline_style('cdg-site-guide', (string) file_get_contents($css)); // phpcs:ignore WordPress.WP.AlternativeFunctions
+    }
+
+    /** Widget heading with the CDG logo, as HTML. */
+    public static function title_html(string $title): string
+    {
+        return '<span class="cdg-sg-title">' . CDG_Core_Admin::logo_svg(16) . esc_html($title) . '</span>';
     }
 
     public function render(): void
@@ -424,7 +435,7 @@ class CDG_Core_Site_Guide
         return wp_trim_words($text, 18, '…');
     }
 
-    private function icon(string $name, int $size): string
+    public static function icon(string $name, int $size): string
     {
         $paths = [
             'start'    => 'M12 2 2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5',
@@ -433,6 +444,7 @@ class CDG_Core_Site_Guide
             'help'     => 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01',
             'sliders'  => 'M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6',
             'book'     => 'M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2zM22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z',
+            'plus'     => 'M12 5v14M5 12h14',
             'doc'      => 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h5',
         ];
         $d = $paths[$name] ?? $paths['doc'];

@@ -2,7 +2,8 @@
 /**
  * CPT Dashboard Class
  *
- * Adds quick-create dashboard widgets for custom post types.
+ * Adds quick-create dashboard widgets for custom post types. They share the
+ * Site guide widget's look (CDG_Core_Site_Guide, admin/css/site-guide.css).
  *
  * @package CDG_Core
  * @since 1.0.0
@@ -38,6 +39,35 @@ class CDG_Core_CPT_Dashboard
     private function setup_hooks(): void
     {
         add_action('wp_dashboard_setup', [$this, 'add_dashboard_widgets']);
+        add_action('admin_enqueue_scripts', [$this, 'enqueue']);
+    }
+
+    /**
+     * @param string $hook Current admin page
+     * @return void
+     */
+    public function enqueue(string $hook): void
+    {
+        if ($hook === 'index.php') {
+            CDG_Core_Site_Guide::enqueue_styles();
+        }
+    }
+
+    /**
+     * Selected post types the current user may add to.
+     *
+     * @return array<string, WP_Post_Type>
+     */
+    private function addable_types(): array
+    {
+        $out = [];
+        foreach ((array) $this->plugin->get_setting('selected_cpts') as $post_type) {
+            $pt = get_post_type_object((string) $post_type);
+            if ($pt && current_user_can($pt->cap->edit_posts) && current_user_can($pt->cap->create_posts)) {
+                $out[$pt->name] = $pt;
+            }
+        }
+        return $out;
     }
 
     /**
@@ -47,77 +77,59 @@ class CDG_Core_CPT_Dashboard
      */
     public function add_dashboard_widgets(): void
     {
-        $selected_cpts = $this->plugin->get_setting('selected_cpts');
-        
-        if (!is_array($selected_cpts) || empty($selected_cpts)) {
+        $types = $this->addable_types();
+        if (!$types) {
             return;
         }
 
-        $style = $this->plugin->get_setting('cpt_module_style');
-
-        if ($style === 'minimal') {
+        if ($this->plugin->get_setting('cpt_module_style') === 'minimal') {
             wp_add_dashboard_widget(
                 'cdg_cpt_quick_add',
-                __('Quick Add', 'cdg-core'),
+                CDG_Core_Site_Guide::title_html(__('Quick add', 'cdg-core')),
                 [$this, 'render_minimal_widget']
             );
-        } else {
-            // One widget per CPT
-            foreach ($selected_cpts as $post_type) {
-                $pt_object = get_post_type_object($post_type);
-                
-                if (!$pt_object || !current_user_can($pt_object->cap->edit_posts)) {
-                    continue;
-                }
+            return;
+        }
 
-                wp_add_dashboard_widget(
-                    'cdg_cpt_' . $post_type,
-                    $pt_object->labels->name,
-                    [$this, 'render_informative_widget'],
-                    null,
-                    ['post_type' => $post_type]
-                );
-            }
+        // One widget per CPT
+        foreach ($types as $post_type => $pt_object) {
+            wp_add_dashboard_widget(
+                'cdg_cpt_' . $post_type,
+                CDG_Core_Site_Guide::title_html($pt_object->labels->name),
+                [$this, 'render_informative_widget'],
+                null,
+                ['post_type' => $post_type]
+            );
         }
     }
 
     /**
-     * Render minimal dashboard widget
+     * Render minimal dashboard widget: one tile per post type.
      *
      * @return void
      */
     public function render_minimal_widget(): void
     {
-        $selected_cpts = $this->plugin->get_setting('selected_cpts');
-        
-        if (!is_array($selected_cpts) || empty($selected_cpts)) {
-            echo '<p>' . esc_html__('No post types selected.', 'cdg-core') . '</p>';
-            return;
-        }
-
-        echo '<div class="cdg-cpt-buttons" style="display: flex; flex-direction: column; gap: 8px;">';
-        
-        foreach ($selected_cpts as $post_type) {
-            $pt_object = get_post_type_object($post_type);
-            
-            if (!$pt_object || !current_user_can($pt_object->cap->edit_posts)) {
-                continue;
-            }
-
-            $add_url = admin_url('post-new.php?post_type=' . $post_type);
-            
-            printf(
-                '<a href="%s" class="button button-primary" style="text-align: center;"><span class="dashicons dashicons-plus-alt2" style="margin-top: 3px;"></span> Add %s</a>',
-                esc_url($add_url),
-                esc_html($pt_object->labels->singular_name)
-            );
-        }
-        
-        echo '</div>';
+        ?>
+        <div class="cdg-sg cdg-sg-add">
+            <div class="cdg-sg-tiles">
+                <?php foreach ($this->addable_types() as $post_type => $pt_object): ?>
+                    <a class="cdg-sg-tile" href="<?php echo esc_url(admin_url('post-new.php?post_type=' . $post_type)); ?>">
+                        <span class="cdg-sg-row-icon"><?php echo CDG_Core_Site_Guide::icon('plus', 16); // phpcs:ignore WordPress.Security.EscapeOutput ?></span>
+                        <span>
+                            <span class="cdg-sg-doc-title"><?php echo esc_html($this->add_label($pt_object)); ?></span>
+                            <span class="cdg-sg-tile-count"><?php echo esc_html($this->stats_line($post_type)); ?></span>
+                        </span>
+                    </a>
+                <?php endforeach; ?>
+            </div>
+        </div>
+        <?php
     }
 
     /**
-     * Render informative dashboard widget
+     * Render informative dashboard widget: add button, recent entries and
+     * a link to the full list.
      *
      * @param mixed $post Post object (unused)
      * @param array $args Widget arguments
@@ -125,63 +137,35 @@ class CDG_Core_CPT_Dashboard
      */
     public function render_informative_widget($post, array $args): void
     {
-        $post_type = $args['args']['post_type'] ?? null;
-        
-        if (!$post_type) {
-            return;
-        }
-
+        $post_type = (string) ($args['args']['post_type'] ?? '');
         $pt_object = get_post_type_object($post_type);
-        
+
         if (!$pt_object) {
             return;
         }
-
-        $stats = $this->get_post_type_stats($post_type);
-        $add_url = admin_url('post-new.php?post_type=' . $post_type);
-        $manage_url = admin_url('edit.php?post_type=' . $post_type);
         ?>
-        <div class="cdg-cpt-widget">
-            <!-- Main Action -->
-            <div style="text-align: center; padding: 15px 0; border-bottom: 1px solid #eee;">
-                <a href="<?php echo esc_url($add_url); ?>" class="button button-primary button-hero">
-                    <span class="dashicons dashicons-plus-alt2" style="margin-top: 5px;"></span>
-                    <?php echo esc_html(sprintf(__('Add New %s', 'cdg-core'), $pt_object->labels->singular_name)); ?>
-                </a>
-            </div>
-            
-            <!-- Stats -->
-            <div style="display: flex; justify-content: center; gap: 30px; padding: 15px 0; border-bottom: 1px solid #eee;">
-                <div style="text-align: center;">
-                    <span style="display: block; font-size: 24px; font-weight: 600; color: #2271b1;">
-                        <?php echo esc_html(number_format_i18n($stats['published'])); ?>
-                    </span>
-                    <span style="font-size: 11px; color: #666; text-transform: uppercase;">
-                        <?php esc_html_e('Published', 'cdg-core'); ?>
-                    </span>
-                </div>
-                
-                <?php if ($stats['draft'] > 0): ?>
-                <div style="text-align: center;">
-                    <span style="display: block; font-size: 24px; font-weight: 600; color: #dba617;">
-                        <?php echo esc_html(number_format_i18n($stats['draft'])); ?>
-                    </span>
-                    <span style="font-size: 11px; color: #666; text-transform: uppercase;">
-                        <?php esc_html_e('Drafts', 'cdg-core'); ?>
-                    </span>
-                </div>
-                <?php endif; ?>
-            </div>
-            
-            <!-- Recent Posts -->
-            <?php if ($this->plugin->get_setting('show_recent_posts')): ?>
-                <?php $this->render_recent_posts($post_type); ?>
-            <?php endif; ?>
-            
-            <!-- Footer Actions -->
-            <div style="padding: 12px; display: flex; gap: 8px; justify-content: center;">
-                <a href="<?php echo esc_url($manage_url); ?>" class="button">
-                    <?php esc_html_e('Manage All', 'cdg-core'); ?>
+        <div class="cdg-sg cdg-sg-add">
+            <a class="cdg-sg-pinned" href="<?php echo esc_url(admin_url('post-new.php?post_type=' . $post_type)); ?>">
+                <span class="cdg-sg-pinned-icon"><?php echo CDG_Core_Site_Guide::icon('plus', 20); // phpcs:ignore WordPress.Security.EscapeOutput ?></span>
+                <span class="cdg-sg-pinned-text">
+                    <span class="cdg-sg-doc-title"><?php echo esc_html($this->add_label($pt_object)); ?></span>
+                    <span class="cdg-sg-summary"><?php echo esc_html($this->stats_line($post_type)); ?></span>
+                </span>
+                <svg class="cdg-sg-chev" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+            </a>
+
+            <?php
+            if ($this->plugin->get_setting('show_recent_posts')) {
+                $this->render_recent_posts($post_type);
+            }
+            ?>
+
+            <div class="cdg-sg-footer">
+                <a href="<?php echo esc_url(admin_url('edit.php?post_type=' . $post_type)); ?>">
+                    <?php
+                    /* translators: %s: plural post type name, e.g. "Events" */
+                    echo esc_html(sprintf(__('Manage all %s', 'cdg-core'), $pt_object->labels->name));
+                    ?>
                 </a>
             </div>
         </div>
@@ -196,46 +180,67 @@ class CDG_Core_CPT_Dashboard
      */
     private function render_recent_posts(string $post_type): void
     {
-        $limit = $this->plugin->get_setting('recent_posts_limit');
-        
         $recent = get_posts([
             'post_type' => $post_type,
             'post_status' => ['publish', 'draft', 'pending'],
-            'numberposts' => $limit,
+            'numberposts' => max(1, min(10, (int) $this->plugin->get_setting('recent_posts_limit'))),
             'orderby' => 'modified',
             'order' => 'DESC',
         ]);
+
+        // Leave out entries the user would only get an error for.
+        $recent = array_filter($recent, static fn ($item) => current_user_can('edit_post', $item->ID));
 
         if (empty($recent)) {
             return;
         }
         ?>
-        <div style="padding: 12px; border-bottom: 1px solid #eee;">
-            <h4 style="margin: 0 0 10px; font-size: 12px; color: #666; text-transform: uppercase;">
-                <?php esc_html_e('Recent', 'cdg-core'); ?>
-            </h4>
-            <ul style="margin: 0; padding: 0; list-style: none;">
-                <?php foreach ($recent as $item): ?>
-                    <li style="display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 12px;">
-                        <a href="<?php echo esc_url(admin_url('post.php?post=' . $item->ID . '&action=edit')); ?>" 
-                           style="flex: 1; color: #2271b1; text-decoration: none;">
-                            <?php echo esc_html($item->post_title); ?>
-                        </a>
-                        
-                        <?php if ($item->post_status !== 'publish'): ?>
-                            <span style="font-size: 10px; padding: 1px 6px; border-radius: 2px; background: #fff3cd; color: #856404;">
-                                <?php echo esc_html(ucfirst($item->post_status)); ?>
-                            </span>
-                        <?php endif; ?>
-                        
-                        <span style="color: #666; white-space: nowrap;">
-                            <?php echo esc_html(human_time_diff((int) get_post_modified_time('U', true, $item))); ?>
+        <div class="cdg-sg-list-head"><h3><?php esc_html_e('Recently updated', 'cdg-core'); ?></h3></div>
+        <ul class="cdg-sg-list">
+            <?php foreach ($recent as $item):
+                $modified = (int) get_post_modified_time('U', true, $item);
+                $status = get_post_status_object($item->post_status);
+                ?>
+                <li>
+                    <a class="cdg-sg-row" href="<?php echo esc_url((string) get_edit_post_link($item->ID, 'raw')); ?>">
+                        <span class="cdg-sg-row-icon"><?php echo CDG_Core_Site_Guide::icon('doc', 16); // phpcs:ignore WordPress.Security.EscapeOutput ?></span>
+                        <span class="cdg-sg-row-text">
+                            <span class="cdg-sg-doc-title"><?php echo esc_html($item->post_title !== '' ? $item->post_title : __('(no title)', 'cdg-core')); ?></span>
                         </span>
-                    </li>
-                <?php endforeach; ?>
-            </ul>
-        </div>
+                        <span class="cdg-sg-meta">
+                            <?php if ($item->post_status !== 'publish' && $status): ?>
+                                <span class="cdg-sg-status"><?php echo esc_html($status->label); ?></span>
+                            <?php endif; ?>
+                            <time datetime="<?php echo esc_attr(gmdate('c', $modified)); ?>"><?php
+                                /* translators: %s: human-readable time difference, e.g. "3 days" */
+                                echo esc_html(sprintf(__('%s ago', 'cdg-core'), human_time_diff($modified)));
+                            ?></time>
+                        </span>
+                    </a>
+                </li>
+            <?php endforeach; ?>
+        </ul>
         <?php
+    }
+
+    /** "Add new Event" */
+    private function add_label(WP_Post_Type $pt_object): string
+    {
+        /* translators: %s: singular post type name, e.g. "Event" */
+        return sprintf(__('Add new %s', 'cdg-core'), $pt_object->labels->singular_name);
+    }
+
+    /** "12 published, 3 drafts" */
+    private function stats_line(string $post_type): string
+    {
+        $stats = $this->get_post_type_stats($post_type);
+        /* translators: %s: number of published entries */
+        $line = sprintf(__('%s published', 'cdg-core'), number_format_i18n($stats['published']));
+        if ($stats['draft'] > 0) {
+            /* translators: %s: number of drafts */
+            $line .= ', ' . sprintf(_n('%s draft', '%s drafts', $stats['draft'], 'cdg-core'), number_format_i18n($stats['draft']));
+        }
+        return $line;
     }
 
     /**

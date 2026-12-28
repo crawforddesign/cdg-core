@@ -62,12 +62,26 @@ class CDG_Core_WebP_Support
     private array $url_patterns = [];
 
     /**
+     * Extensions that get a .webp copy. Both cases: most servers treat
+     * photo.JPG and photo.jpg as different files.
+     */
+    private const RASTER_EXTENSIONS = ["jpg", "jpeg", "png", "JPG", "JPEG", "PNG"];
+
+    /**
      * Originals resized (and so already re-encoded at our quality) during
      * this request, keyed by normalized absolute path.
      *
      * @var array<string, bool>
      */
     private array $resized_paths = [];
+
+    /**
+     * Uploads-relative paths of WebP files that are Media Library items in
+     * their own right (not copies of a JPG/PNG). Null until first needed.
+     *
+     * @var array<string, bool>|null
+     */
+    private ?array $webp_attachments = null;
 
     /**
      * Constructor
@@ -130,6 +144,9 @@ class CDG_Core_WebP_Support
         );
 
         if ($this->mode_converts()) {
+            // photo.jpg and photo.png would both want photo.webp.
+            add_filter("wp_unique_filename", [$this, "avoid_name_clash"], 10, 3);
+
             // Front-end output: swap image URLs to .webp when a sibling
             // exists. The output is WebP-only (no <picture> fallback), per
             // the 1.10.0 design decision.
@@ -428,15 +445,8 @@ class CDG_Core_WebP_Support
         );
 
         $to_webp = function (string $name) use ($dir): string {
-            $webp = preg_replace('/\.(jpe?g|png)$/i', ".webp", $name);
-            if (
-                is_string($webp) &&
-                $webp !== $name &&
-                $this->path_exists($dir . $webp)
-            ) {
-                return $webp;
-            }
-            return $name;
+            $webp = $this->existing_webp_for($dir . $name);
+            return $webp !== null ? wp_basename($webp) : $name;
         };
 
         $image_meta["file"] = dirname($image_meta["file"]) === "."
@@ -646,11 +656,20 @@ class CDG_Core_WebP_Support
                 $base = substr($m[0], 0, -strlen($m[2]));
 
                 if (!$reverse) {
-                    return $this->path_exists($stem . "webp") ? $base . "webp" : $m[0];
+                    $webp = $this->existing_webp_for($stem . $m[2]);
+                    if ($webp === null) {
+                        return $m[0];
+                    }
+                    return $webp === $stem . "webp" ? $base . "webp" : $m[0] . ".webp";
                 }
-                // Uppercase too: most servers treat photo.JPG and photo.jpg
-                // as different files.
-                foreach (["jpg", "jpeg", "png", "JPG", "JPEG", "PNG"] as $candidate) {
+                // photo.png.webp (see webp_path_for()) -> photo.png
+                if (
+                    preg_match('/\.(jpe?g|png)\.$/i', $stem) &&
+                    $this->path_exists(substr($stem, 0, -1))
+                ) {
+                    return substr($base, 0, -1);
+                }
+                foreach (self::RASTER_EXTENSIONS as $candidate) {
                     if ($this->path_exists($stem . $candidate)) {
                         return $base . $candidate;
                     }
@@ -725,13 +744,181 @@ class CDG_Core_WebP_Support
     /**
      * Absolute path of the .webp sibling for a PNG/JPG path.
      *
+     * Normally photo.jpg -> photo.webp. When that name can't be this file's
+     * alone (there is also a photo.png, or photo.webp is an image somebody
+     * uploaded), the full name is kept: photo.jpg -> photo.jpg.webp. Once
+     * that file exists it stays the answer, even after the other image is
+     * gone, because photo.webp may still hold the other image's picture.
+     *
      * @param string $path Absolute path to a PNG/JPG
      * @return string|null Null when $path isn't a PNG/JPG
      */
     public function webp_path_for(string $path): ?string
     {
-        $webp = preg_replace('/\.(jpe?g|png)$/i', ".webp", $path);
-        return is_string($webp) && $webp !== $path ? $webp : null;
+        $short = preg_replace('/\.(jpe?g|png)$/i', ".webp", $path);
+        if (!is_string($short) || $short === $path) {
+            return null;
+        }
+        $full = $path . ".webp";
+        if (
+            $this->webp_exists($full) ||
+            $this->has_name_clash($path) ||
+            $this->is_webp_attachment($short)
+        ) {
+            return $full;
+        }
+        return $short;
+    }
+
+    /**
+     * The .webp file to serve for a PNG/JPG, or null if there is none.
+     * File checks only (no database), so it is safe to run for every image
+     * on a page.
+     *
+     * @param string $path Absolute path to a PNG/JPG
+     * @return string|null
+     */
+    private function existing_webp_for(string $path): ?string
+    {
+        $short = preg_replace('/\.(jpe?g|png)$/i', ".webp", $path);
+        if (!is_string($short) || $short === $path) {
+            return null;
+        }
+        if ($this->path_exists($path . ".webp")) {
+            return $path . ".webp";
+        }
+        // On a clash, photo.webp could hold either picture: serve the
+        // original until this file has a WebP copy of its own.
+        return $this->path_exists($short) && !$this->has_name_clash($path) ? $short : null;
+    }
+
+    /**
+     * Is there another PNG/JPG with the same name but a different extension
+     * next to this one? False when $path itself is gone.
+     *
+     * @param string $path Absolute path to a PNG/JPG
+     * @return bool
+     */
+    private function has_name_clash(string $path): bool
+    {
+        if (!is_file($path)) {
+            return false;
+        }
+        $ext = pathinfo($path, PATHINFO_EXTENSION);
+        $stem = substr($path, 0, -strlen($ext));
+        foreach (self::RASTER_EXTENSIONS as $other) {
+            if ($other === $ext || !is_file($stem . $other)) {
+                continue;
+            }
+            // Where file names ignore case, photo.JPG is photo.jpg itself.
+            if (
+                strcasecmp($other, $ext) === 0 &&
+                fileinode($stem . $other) === fileinode($path)
+            ) {
+                continue;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Does this .webp belong to a WebP image in the Media Library (the file
+     * itself, or one of its sizes)?
+     *
+     * @param string $webp Absolute path to a .webp
+     * @return bool
+     */
+    private function is_webp_attachment(string $webp): bool
+    {
+        $basedir = trailingslashit(wp_get_upload_dir()["basedir"]);
+        if (strpos($webp, $basedir) !== 0) {
+            return false;
+        }
+
+        if ($this->webp_attachments === null) {
+            global $wpdb;
+            $files = $wpdb->get_col(
+                "SELECT meta_value FROM {$wpdb->postmeta}
+                 WHERE meta_key = '_wp_attached_file' AND meta_value LIKE '%.webp'",
+            );
+            $this->webp_attachments = array_fill_keys((array) $files, true);
+        }
+
+        $rel = substr($webp, strlen($basedir));
+        if (isset($this->webp_attachments[$rel])) {
+            return true;
+        }
+        $parent = preg_replace('/-\d+x\d+\.webp$/', "", $rel);
+        if ($parent === $rel) {
+            return false;
+        }
+        foreach ([".webp", "-scaled.webp", "-rotated.webp"] as $suffix) {
+            if (isset($this->webp_attachments[$parent . $suffix])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Record that an attachment now uses a .webp as its own file, so later
+     * images in the same request don't treat that file as theirs.
+     *
+     * @param string $rel Path relative to uploads
+     * @return void
+     */
+    public function add_webp_attachment(string $rel): void
+    {
+        if ($this->webp_attachments !== null) {
+            $this->webp_attachments[$rel] = true;
+        }
+    }
+
+    /**
+     * Give an upload a different name when an image with the same name but
+     * another extension is already there: photo.png becomes photo-1.png if
+     * the folder has a photo.jpg.
+     *
+     * @param string $filename Name WordPress picked
+     * @param string $ext Extension with its dot
+     * @param string $dir Upload folder
+     * @return string
+     */
+    public function avoid_name_clash($filename, $ext, $dir)
+    {
+        if (
+            !is_string($filename) ||
+            !preg_match('/^(.+)\.(jpe?g|png|webp)$/i', $filename, $m)
+        ) {
+            return $filename;
+        }
+
+        $dir = trailingslashit((string) $dir);
+        $stem = $m[1];
+        for ($n = 1; $this->image_name_taken($dir . $stem, $m[2]); $n++) {
+            $stem = $m[1] . "-" . $n;
+        }
+        return $stem . "." . $m[2];
+    }
+
+    /**
+     * @param string $stem Absolute path without the extension
+     * @param string $ext Extension of the new file
+     * @return bool
+     */
+    private function image_name_taken(string $stem, string $ext): bool
+    {
+        if (file_exists($stem . "." . $ext)) {
+            return true;
+        }
+        foreach (self::RASTER_EXTENSIONS as $other) {
+            if (file_exists($stem . "." . $other)) {
+                return true;
+            }
+        }
+        // A leftover .webp copy of a deleted image doesn't count.
+        return $this->is_webp_attachment($stem . ".webp");
     }
 
     /**
@@ -933,7 +1120,8 @@ class CDG_Core_WebP_Support
     /**
      * Convert a file on disk to WebP, writing a sibling.
      *
-     * If the input is `photo.jpg`, writes `photo.webp` next to it. Original
+     * If the input is `photo.jpg`, writes `photo.webp` next to it (or
+     * `photo.jpg.webp` on a name clash, see webp_path_for()). Original
      * is never touched. If conversion fails for any reason, the original
      * is left intact and an error is logged — this code path must not be
      * destructive.
